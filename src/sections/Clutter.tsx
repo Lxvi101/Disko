@@ -18,14 +18,15 @@ export const Clutter: React.FC = () => {
   const remove = useStore((s) => s.remove);
   const [open, setOpen] = useState<Category | null>(null);
   const list = useMemo(() => Object.values(findings), [findings]);
-  const total = list.reduce((a, f) => a + f.bytes, 0);
+  const cleanupBytes = (f: Finding) => f.action.type === 'inspect' ? 0 : f.bytes;
+  const total = list.reduce((a, f) => a + cleanupBytes(f), 0);
   const safe = list.filter((f) => f.safety === 'safe' && !f.busy && f.category !== 'trash');
   const safeBytes = safe.reduce((a, f) => a + f.bytes, 0);
   const groups = useMemo(() => {
     const m = new Map<Category, Finding[]>();
     for (const f of list) m.set(f.category, [...(m.get(f.category) ?? []), f]);
     return CATEGORIES.filter((c) => m.has(c.id))
-      .map((c) => ({ meta: c, items: m.get(c.id)!.sort((a, b) => b.bytes - a.bytes), bytes: m.get(c.id)!.reduce((a, f) => a + f.bytes, 0) }))
+      .map((c) => ({ meta: c, items: m.get(c.id)!.sort((a, b) => b.bytes - a.bytes), bytes: m.get(c.id)!.reduce((a, f) => a + cleanupBytes(f), 0) }))
       .sort((a, b) => (a.meta.id === 'trash' ? 1 : b.meta.id === 'trash' ? -1 : b.bytes - a.bytes));
   }, [list]);
   const t = splitBytes(total);
@@ -90,7 +91,7 @@ const CategoryCard: React.FC<{ meta: CategoryMeta; items: Finding[]; total: numb
   const remove = useStore((s) => s.remove);
   const s = splitBytes(total);
   const regrows = items.every((f) => f.regrows);
-  const all = items.filter((f) => !f.busy).map(sel.finding);
+  const all = items.filter((f) => !f.busy && f.action.type !== 'inspect').map(sel.finding);
   const picked = all.filter((i) => selection.has(i.key)).length;
   const I = meta.icon;
   return (
@@ -168,6 +169,7 @@ const FindingRow: React.FC<{ f: Finding }> = ({ f }) => {
   const toggle = useStore((s) => s.toggle);
   const remove = useStore((s) => s.remove);
   const item = sel.finding(f);
+  const unavailable = !!(item.busy || item.locked);
   const home = useStore((st) => st.boot?.home ?? '');
   const s = splitBytes(f.bytes);
   const row = (
@@ -175,9 +177,9 @@ const FindingRow: React.FC<{ f: Finding }> = ({ f }) => {
       {...itemProps(item)}
       className="group flex items-center gap-4 px-3 py-3 rounded-2xl row-hover"
       style={{ opacity: f.busy ? 0.45 : 1, background: picked ? 'var(--accent-soft)' : undefined }}
-      onClick={() => !f.busy && toggle(item)}
+      onClick={() => !unavailable && toggle(item)}
     >
-      <Checkbox checked={picked} disabled={!!f.busy} onChange={() => toggle(item)} />
+      <Checkbox checked={picked} disabled={unavailable} onChange={() => toggle(item)} />
       <Icon iconKey={f.icon} size={40} />
       <div className="flex-1 min-w-0">
         <div className="flex items-baseline gap-2 min-w-0">
@@ -193,15 +195,17 @@ const FindingRow: React.FC<{ f: Finding }> = ({ f }) => {
         {f.action.type === 'command' && <Tip content={<>Disko asks <b>{f.action.label}</b> to clean it</>}><Terminal size={16} /></Tip>}
         {f.regrows && <Tip content="Comes back by itself"><Repeat size={16} /></Tip>}
         {f.admin && <Tip content="Needs your Mac password"><Lock size={16} /></Tip>}
-        {f.safety === 'review' && f.category !== 'trash' && <Tip content="Goes to the Trash, so you can put it back"><Trash2 size={16} /></Tip>}
+        {f.action.type === 'evict' && <Tip content="Removes the local download. The cloud copy stays."><Terminal size={16} /></Tip>}
+        {f.action.type === 'clear-downloads' && <Tip content="Clears download history after saving a backup to the Trash."><Terminal size={16} /></Tip>}
+        {(item.trash && f.category !== 'trash') && <Tip content="Goes to the Trash, so you can put it back"><Trash2 size={16} /></Tip>}
       </div>
       <span className="muted text-[13px] w-[86px] text-right shrink-0">{age(f.last_used)}</span>
       <div className="w-[92px] text-right shrink-0">
         <span className="num font-semibold text-[17px]">{s.value}</span>
         <span className="num text-[13px] unit ml-1">{s.unit}</span>
       </div>
-      {f.category !== 'trash' ? (
-        <button className={`btn btn-icon !w-9 !h-9 ${f.busy ? 'invisible' : 'opacity-0 group-hover:opacity-100'}`} aria-label="Remove" disabled={!!f.busy} onClick={(e) => { e.stopPropagation(); remove([item]); }}>
+      {f.category !== 'trash' && !unavailable ? (
+        <button className="btn btn-icon !w-9 !h-9 opacity-0 group-hover:opacity-100" aria-label="Remove" onClick={(e) => { e.stopPropagation(); remove([item]); }}>
           <X size={17} />
         </button>
       ) : <span className="w-9" />}

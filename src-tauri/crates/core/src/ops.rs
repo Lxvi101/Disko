@@ -40,15 +40,121 @@ fn guard(path: &Path) -> Result<(), String> {
 /// Delete permanently. Symlinks are removed, never followed.
 pub fn delete(path: &Path) -> Result<(), String> {
     guard(path)?;
+    delete_entry(path)
+}
+
+fn delete_entry(path: &Path) -> Result<(), String> {
     let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     let r = if m.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
     r.map_err(|e| e.to_string())
+}
+
+/// Empty a direct item from the current user's Trash on an actual mounted volume.
+/// The generic /Volumes protection remains in place for every other removal.
+pub fn delete_volume_trash_item(path: &Path) -> Result<(), String> {
+    let uid = unsafe { libc::getuid() };
+    let parts: Vec<_> = path.strip_prefix("/Volumes").map_err(|_| "Outside mounted volumes.")?.components().collect();
+    let [std::path::Component::Normal(volume), std::path::Component::Normal(trash), std::path::Component::Normal(owner), std::path::Component::Normal(_)] = parts.as_slice() else {
+        return Err("Not a direct item in a mounted volume's Trash.".into());
+    };
+    if *trash != ".Trashes" || *owner != uid.to_string().as_str() {
+        return Err("Not in the current user's Trash.".into());
+    }
+    let mount = Path::new("/Volumes").join(volume);
+    let parent = path.parent().ok_or("Trash folder missing.")?;
+    let mount_info = fs::symlink_metadata(&mount).map_err(|e| e.to_string())?;
+    let parent_info = fs::symlink_metadata(parent).map_err(|e| e.to_string())?;
+    let contents_info = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !mount_info.is_dir() || mount_info.dev() == fs::metadata("/Volumes").map_err(|e| e.to_string())?.dev()
+        || !parent_info.is_dir() || parent_info.uid() != uid || parent_info.dev() != mount_info.dev()
+        || contents_info.dev() != mount_info.dev() || parent.canonicalize().ok().as_deref() != Some(parent)
+    {
+        return Err("The Trash folder's volume or owner changed.".into());
+    }
+    fn remove_same_volume(path: &Path, dev: u64) -> Result<(), String> {
+        let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+        if meta.dev() != dev {
+            return Err("A different volume is mounted inside this Trash item.".into());
+        }
+        if !meta.is_dir() {
+            return fs::remove_file(path).map_err(|e| e.to_string());
+        }
+        for entry in fs::read_dir(path).map_err(|e| e.to_string())? {
+            remove_same_volume(&entry.map_err(|e| e.to_string())?.path(), dev)?;
+        }
+        fs::remove_dir(path).map_err(|e| e.to_string())
+    }
+    remove_same_volume(path, mount_info.dev())
 }
 
 /// Move to the user's Trash (Finder's "Put Back" works). Returns where it ended up.
 pub fn trash(path: &Path) -> Result<PathBuf, String> {
     guard(path)?;
     trash_native(path)
+}
+
+/// Safari's downloads list is the only file in its protected profile that Disko can trash.
+pub fn trash_safari_downloads(path: &Path) -> Result<PathBuf, String> {
+    if path != crate::paths::home().join("Library/Safari/Downloads.plist")
+        || path.canonicalize().ok().as_deref() != Some(path)
+        || !fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+    {
+        return Err("Not the current user's Safari downloads list.".into());
+    }
+    trash_native(path)
+}
+
+/// Check a local cloud file using Foundation. An absent provider answer is not confirmation.
+#[cfg(target_os = "macos")]
+fn uploaded_cloud_url(path: &Path) -> Result<objc2::rc::Retained<objc2_foundation::NSURL>, String> {
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{NSNumber, NSString, NSURL, NSURLResourceKey, NSURLUbiquitousItemHasUnresolvedConflictsKey, NSURLUbiquitousItemIsUploadedKey};
+    let home = crate::paths::home();
+    let in_cloud = ["Library/Mobile Documents", "Library/CloudStorage"].iter()
+        .any(|root| path.starts_with(home.join(root)));
+    if !in_cloud || path.canonicalize().ok().as_deref() != Some(path) {
+        return Err("File is outside the cloud folders or reached through a link.".into());
+    }
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.blocks() == 0 || std::os::macos::fs::MetadataExt::st_flags(&meta) & 0x4000_0000 != 0 {
+        return Err("File has no local download.".into());
+    }
+    autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path.to_str().ok_or("Unsupported file name.")?));
+        let value = |key: &NSURLResourceKey| {
+            let mut out = None;
+            // Both resource keys return NSNumber when the provider supplies a value.
+            unsafe { url.getResourceValue_forKey_error(&mut out, key) }.ok()?;
+            Some(out?.downcast::<NSNumber>().ok()?.boolValue())
+        };
+        let uploaded = value(unsafe { NSURLUbiquitousItemIsUploadedKey });
+        let conflicts = value(unsafe { NSURLUbiquitousItemHasUnresolvedConflictsKey });
+        if uploaded == Some(true) && conflicts == Some(false) {
+            Ok(url)
+        } else {
+            Err("The provider didn't confirm a complete, conflict-free cloud copy.".into())
+        }
+    })
+}
+
+pub fn can_evict_cloud_download(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    { uploaded_cloud_url(path).is_ok() }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = path; false }
+}
+
+/// Eviction drops file contents through the provider while the item stays in Finder.
+pub fn evict_cloud_download(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let url = uploaded_cloud_url(path)?;
+        objc2::rc::autoreleasepool(|_| objc2_foundation::NSFileManager::defaultManager()
+            .evictUbiquitousItemAtURL_error(&url)
+            .map_err(|e| e.localizedDescription().to_string()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = path; Err("Cloud eviction is only supported on macOS.".into()) }
 }
 
 #[cfg(target_os = "macos")]

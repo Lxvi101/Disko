@@ -168,6 +168,22 @@ pub fn trash(c: &Clutter) -> Vec<Finding> {
     vec![f]
 }
 
+pub fn mounted_trash(c: &Clutter) -> Vec<Finding> {
+    if !c.env.fda { return vec![]; }
+    let uid = unsafe { libc::getuid() }.to_string();
+    child_dirs(&c.env.sys("/Volumes")).into_iter().filter_map(|volume| {
+        let root = volume.join(".Trashes").join(&uid);
+        if root.canonicalize().ok().as_deref() != Some(root.as_path()) { return None; }
+        let items: Vec<_> = children(&root).into_iter().filter(|p| name_of(p) != ".DS_Store").collect();
+        if items.is_empty() { return None; }
+        let mut f = make("trash.mounted-volume", Category::Trash, format!("Trash on {}", name_of(&volume)), "trash",
+            items.iter().map(|p| s(p)).collect(), du_all(&items), Safety::Review, false,
+            "Items already in this volume's Trash. Emptying permanently deletes them.").keyed(&s(&root));
+        f.action = disko_core::Action::Delete;
+        Some(f)
+    }).collect()
+}
+
 /// Installers and unfinished downloads in Downloads and on the Desktop, at scan start (the walk
 /// finds the same ones with the same ids).
 pub fn downloads(c: &Clutter) -> Vec<Finding> {
@@ -301,9 +317,6 @@ fn apple_extras(c: &Clutter) -> Vec<Finding> {
     let mut out = vec![];
     if !c.env.fda {
         return out;
-    }
-    if let Some(f) = fixed(c, "cache.mail-downloads", Category::Cache, "Mail attachments", "app", &["Library/Containers/com.apple.mail/Data/Library/Mail Downloads"], Safety::Safe, true, "Copies of attachments you opened from Mail; the originals stay in your mail.", MIN) {
-        out.push(f);
     }
     if let Some(f) = fixed(c, "extras.aerials", Category::Extras, "Aerial wallpapers", "box", &["Library/Application Support/com.apple.wallpaper/aerials/videos", "/Library/Application Support/com.apple.idleassetsd/Customer"], Safety::Review, false, "Downloaded aerial videos for wallpapers and screen savers; macOS downloads the ones you pick again.", 50 * MIN) {
         out.push(f);

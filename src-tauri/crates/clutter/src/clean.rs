@@ -41,6 +41,10 @@ const RULE_TOOLS: &[(&str, &[&str])] = &[
     ("developer.", &["xcodebuild", "XCBBuildService", "SWBBuildService"]),
     ("versions.rust-toolchain", &["cargo", "rustc", "rustup"]),
     ("extras.rust-docs", &["rustup"]),
+    ("cache.mail-downloads", &["Mail"]),
+    ("forgotten.device-backup", &["AMPDevicesAgent"]),
+    ("leftovers.safari-download-history", &["Safari"]),
+    ("cache.app-store-downloads", &["App Store", "appstoreagent", "storedownloadd"]),
 ];
 
 const BUILD_TOOLS: &[&str] = &["cargo", "rustc", "rust-analyzer", "node", "npm", "pnpm", "yarn", "bun", "next-server", "vite", "swift-build", "swift-frontend", "xcodebuild", "python", "python3", "uv", "pytest", "gradle", "java", "pod"];
@@ -109,6 +113,10 @@ impl Clutter {
         let total = findings.len();
         for (i, f) in findings.iter().enumerate() {
             progress(i, total, &f.title);
+            if matches!(f.action, Action::Inspect) {
+                skip_all(f, &f.why, &mut res);
+                continue;
+            }
             if let Action::Command { argv, label } = &f.action {
                 if commands_done.insert(argv.clone()) {
                     let group = groups.get(argv.as_slice()).cloned().unwrap_or_else(|| vec![f]);
@@ -120,7 +128,13 @@ impl Clutter {
                 skip_all(f, &why, &mut res);
                 continue;
             }
-            let trash = matches!(f.action, Action::Trash) || (f.safety == Safety::Review && f.category != Category::Trash);
+            if let Action::TrashSimilar { reference } = &f.action {
+                if f.paths.iter().any(|p| !crate::probes::images::still_similar(self, Path::new(p), Path::new(reference))) {
+                    skip_all(f, "Could not verify that the reference image still matches.", &mut res);
+                    continue;
+                }
+            }
+            let trash = matches!(f.action, Action::Trash | Action::TrashSimilar { .. }) || (f.safety == Safety::Review && f.category != Category::Trash);
             let mut all_done = true;
             for p in &f.paths {
                 let path = PathBuf::from(p);
@@ -136,7 +150,32 @@ impl Clutter {
                     }
                     continue;
                 }
+                if let Err(why) = crate::probes::maintenance::recheck(self, f, &path) {
+                    res.skipped.push(CleanFailure { path: p.clone(), error: why.into() });
+                    all_done = false;
+                    continue;
+                }
+                if matches!(f.action, Action::ClearDownloads) {
+                    match crate::probes::history::clear(self, &path, &procs) {
+                        Ok(backup) => res.notes.push(format!("Download history cleared. Backup in Trash: {backup}")),
+                        Err(error) => {
+                            res.failed.push(CleanFailure { path: p.clone(), error });
+                            all_done = false;
+                        }
+                    }
+                    continue;
+                }
                 let bytes = du(&path).bytes;
+                if matches!(f.action, Action::Evict) {
+                    match ops::evict_cloud_download(&path) {
+                        Ok(()) => res.freed += bytes.saturating_sub(du(&path).bytes),
+                        Err(error) => {
+                            res.failed.push(CleanFailure { path: p.clone(), error });
+                            all_done = false;
+                        }
+                    }
+                    continue;
+                }
                 if f.admin && crate::util::needs_admin(&path) {
                     if !trash && f.safety == Safety::Safe && matches!(f.action, Action::Delete) {
                         admin_batch.push((f.id.clone(), path, bytes));
@@ -146,7 +185,19 @@ impl Clutter {
                     }
                     continue;
                 }
-                let r = if trash { ops::trash(&path).map(|to| res.trashed.push(Trashed { from: p.clone(), to: s(&to), bytes })) } else { delete_writable(&path) };
+                let r = if f.rule == crate::probes::history::SAFARI_RULE {
+                    if crate::probes::history::safari_len(&path).is_some_and(|n| n > 0) {
+                        ops::trash_safari_downloads(&path).map(|to| res.trashed.push(Trashed { from: p.clone(), to: s(&to), bytes }))
+                    } else {
+                        Err("Safari's download list has changed.".into())
+                    }
+                } else if trash {
+                    ops::trash(&path).map(|to| res.trashed.push(Trashed { from: p.clone(), to: s(&to), bytes }))
+                } else if f.rule == "trash.mounted-volume" {
+                    ops::delete_volume_trash_item(&path)
+                } else {
+                    delete_writable(&path)
+                };
                 match r {
                     Ok(()) if trash => {}
                     Ok(()) => {
@@ -238,6 +289,9 @@ impl Clutter {
                     if f.paths.is_empty() {
                         res.freed += f.bytes;
                     }
+                    if f.rule == "extras.time-machine-snapshot" {
+                        res.notes.push(format!("Removed {}", f.title));
+                    }
                     res.removed.push(f.id.clone());
                 }
             }
@@ -295,7 +349,7 @@ pub fn check_path(path: &Path) -> Result<(), String> {
 fn delete_writable(path: &Path) -> Result<(), String> {
     match ops::delete(path) {
         Ok(()) => Ok(()),
-        Err(e) if fs::symlink_metadata(path).is_ok() => {
+        Err(e) if fs::symlink_metadata(path).is_ok() && !disko_core::paths::is_protected(path) => {
             make_writable(path);
             ops::delete(path).map_err(|e2| if e2.is_empty() { e } else { e2 })
         }

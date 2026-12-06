@@ -72,6 +72,33 @@ fn app(path: &Path, id: &str, name: &str) -> App {
 }
 
 #[test]
+fn maintenance_probes_keep_edited_mail_copies_and_report_damaged_preferences() {
+    let fx = Fx::new("maintenance");
+    let copied = fx.file("Library/Mail Downloads/original.pdf", MB);
+    let edited = fx.file("Library/Mail Downloads/edited.pdf", MB);
+    let newer = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    fs::File::options().write(true).open(&edited).unwrap()
+        .set_times(fs::FileTimes::new().set_modified(newer)).unwrap();
+    let bad = fx.file("Library/Preferences/bad.plist", 0);
+    let good = fx.file("Library/Preferences/good.plist", 0);
+    fs::write(&good, br#"<?xml version="1.0"?><plist version="1.0"><dict/></plist>"#).unwrap();
+    let c = fx.clutter(vec![], vec![], vec![]);
+    let mail = probes::maintenance::mail(&c);
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].paths, [copied.to_string_lossy()]);
+    assert_eq!(mail[0].action, Action::Trash);
+    let prefs = probes::maintenance::preferences(&c);
+    assert_eq!(prefs.len(), 1);
+    assert_eq!(prefs[0].paths, [bad.to_string_lossy()]);
+    fs::File::options().write(true).open(&copied).unwrap()
+        .set_times(fs::FileTimes::new().set_modified(newer)).unwrap();
+    let result = c.clean(&mail, &|_| false, &mut |_, _, _| {});
+    assert!(copied.exists());
+    assert_eq!(result.skipped.len(), 1);
+    assert!(result.trashed.is_empty());
+}
+
+#[test]
 fn build_output_needs_its_manifest_and_groups_per_project() {
     let fx = Fx::new("rules");
     // A monorepo: two node_modules and a Cargo target under one git root.

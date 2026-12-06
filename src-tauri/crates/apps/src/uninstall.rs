@@ -37,6 +37,47 @@ pub fn uninstall(app_paths: &[String]) -> Uninstall {
     uninstall_with(&Env::real(), app_paths, &CoreOps, true)
 }
 
+/// Reset only the selected app-owned user data from the current inventory, bypassing neither
+/// the keep list nor the Trash's protected-path checks.
+pub fn reset(app_path: &str, paths: &[String], is_kept: &dyn Fn(&str) -> bool) -> disko_core::CleanResult {
+    reset_with(&Env::real(), app_path, paths, is_kept, &CoreOps)
+}
+
+fn reset_with(env: &Env, app_path: &str, paths: &[String], is_kept: &dyn Fn(&str) -> bool, remover: &dyn Remover) -> disko_core::CleanResult {
+    let mut result = disko_core::CleanResult::default();
+    let apps = inventory(env);
+    let Some(app) = apps.iter().find(|app| app.path == app_path) else {
+        result.failed.push(CleanFailure { path: app_path.into(), error: "App is no longer installed.".into() });
+        return result;
+    };
+    if app.running || app.apple || app.uninstaller.is_some() || app.bundle_id.to_ascii_lowercase().starts_with("com.adobe.") {
+        result.skipped.push(CleanFailure { path: app.path.clone(), error: "Quit the app first. Apps managed by macOS or a vendor tool must be reset there.".into() });
+        return result;
+    }
+    let library = env.home.join("Library");
+    let mut seen = std::collections::HashSet::new();
+    for selected in paths.iter().filter(|path| seen.insert(*path)) {
+        let path = Path::new(selected);
+        let allowed = path.starts_with(&library)
+            && !path.starts_with(library.join("LaunchAgents"))
+            && app.data_paths.contains(selected)
+            && path.parent().is_some_and(|parent| parent.canonicalize().ok().as_deref() == Some(parent));
+        if !allowed || is_kept(selected) {
+            result.skipped.push(CleanFailure { path: selected.clone(), error: "Kept or no longer owned exclusively by this app.".into() });
+            continue;
+        }
+        let bytes = size::bytes(path);
+        match remover.trash(path) {
+            Ok(to) => {
+                size::invalidate(Some(path));
+                result.trashed.push(Trashed { from: selected.clone(), to: s(&to), bytes });
+            }
+            Err(error) => result.failed.push(CleanFailure { path: selected.clone(), error }),
+        }
+    }
+    result
+}
+
 fn needs_admin(path: &Path) -> bool {
     let Ok(m) = fs::symlink_metadata(path) else { return false };
     if m.uid() == 0 {
@@ -179,6 +220,31 @@ mod tests {
             self.admin.borrow_mut().extend(paths.iter().cloned());
             Ok(())
         }
+    }
+
+    #[test]
+    fn reset_keeps_the_app_shared_data_and_user_keeps() {
+        let home = test_dir("reset");
+        let apps = home.join("Applications");
+        let foo = crate::apps::tests::make_app(&apps, "Foo", "com.acme.Foo");
+        crate::apps::tests::make_app(&apps, "Bar", "com.acme.Bar");
+        let lib = home.join("Library");
+        let cache = lib.join("Caches/com.acme.Foo");
+        let settings = lib.join("Application Support/Foo");
+        let shared = lib.join("Application Support/Acme");
+        for dir in [&cache, &settings, &shared] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("data"), b"x").unwrap();
+        }
+        let bin = home.join("FakeTrash");
+        fs::create_dir(&bin).unwrap();
+        let fake = FakeTrash { bin, admin: RefCell::new(vec![]) };
+        let result = reset_with(&Env::fixture(&home), &s(&foo), &[s(&cache), s(&settings), s(&shared)], &|path| path == s(&settings), &fake);
+        assert_eq!(result.trashed.len(), 1);
+        assert!(!cache.exists());
+        assert!(foo.exists() && settings.exists() && shared.exists());
+        assert!(fake.admin.borrow().is_empty());
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -62,6 +62,7 @@ pub struct Hub {
     /// Items of app storage pages (`app_storage`), so `clean` can remove them by id. Not clutter:
     /// never listed, never in routines.
     storage: RwLock<BTreeMap<String, Finding>>,
+    cleanup: Mutex<()>,
     emit: Emit,
     pending: Mutex<Pending>,
     scanning: AtomicBool,
@@ -97,6 +98,7 @@ impl Hub {
             store: Mutex::new(store),
             findings: RwLock::new(BTreeMap::new()),
             storage: RwLock::new(BTreeMap::new()),
+            cleanup: Mutex::new(()),
             emit,
             pending: Mutex::new(Pending::default()),
             scanning: AtomicBool::new(false),
@@ -160,7 +162,8 @@ impl Hub {
         {
             let mut map = self.findings.write().unwrap_or_else(std::sync::PoisonError::into_inner);
             for f in list {
-                if f.paths.is_empty() || f.bytes == 0 && f.category != Category::Leftovers && f.category != Category::OldVersions {
+                let keep_without_size = matches!(f.action, disko_core::Action::Inspect | disko_core::Action::Command { .. } | disko_core::Action::ClearDownloads);
+                if !keep_without_size && (f.paths.is_empty() || f.bytes == 0 && f.category != Category::Leftovers && f.category != Category::OldVersions) {
                     map.remove(&f.id);
                     continue;
                 }
@@ -462,6 +465,7 @@ impl Hub {
     /// Clean findings by id (each with its own action, or the Trash when `trash_ids`), and plain
     /// paths (always to the Trash). The tree and findings update before this returns.
     pub fn clean(&self, ids: &[String], trash_ids: &[String], paths: &[String]) -> CleanResult {
+        let _cleanup = self.cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let storage_ids: HashSet<String>;
         let mut findings: Vec<Finding> = {
             let map = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -502,6 +506,19 @@ impl Hub {
         // Storage items: what only the app's profile knows (a simulator booted meanwhile, an
         // Adobe app opened, a CLI version now in use) keeps them, like busy findings.
         let mut storage_skipped: Vec<CleanFailure> = Vec::new();
+        let selected_paths: Vec<String> = findings.iter().flat_map(|f| f.paths.iter()).chain(paths).cloned().collect();
+        findings.retain(|f| {
+            if let disko_core::Action::TrashSimilar { reference } = &f.action {
+                if selected_paths.iter().any(|p| Path::new(reference).starts_with(Path::new(p))) {
+                    storage_skipped.extend(f.paths.iter().map(|path| CleanFailure {
+                        path: path.clone(),
+                        error: "The reference image is also selected for removal.".into(),
+                    }));
+                    return false;
+                }
+            }
+            true
+        });
         let storage_items: Vec<Finding> = findings.iter().filter(|f| storage_ids.contains(&f.id)).cloned().collect();
         if !storage_items.is_empty() {
             let blocked = disko_apps::storage::recheck(&storage_items);
@@ -517,7 +534,7 @@ impl Hub {
             });
         }
         for f in findings.iter_mut() {
-            if trash_ids.contains(&f.id) && f.action != disko_core::Action::Trash {
+            if trash_ids.contains(&f.id) && !matches!(f.action, disko_core::Action::Trash | disko_core::Action::Inspect | disko_core::Action::Evict | disko_core::Action::TrashSimilar { .. } | disko_core::Action::ClearDownloads) {
                 f.action = disko_core::Action::Trash;
                 f.safety = disko_core::Safety::Review;
             }
@@ -597,9 +614,18 @@ impl Hub {
         self.on_gone(gone);
         // Things moved to the Trash show up there right away.
         let trash = disko_core::paths::home().join(".Trash").to_string_lossy().to_string();
+        let mut refresh: Vec<String> = findings.iter()
+            .filter(|f| f.action == disko_core::Action::Evict && result.removed.contains(&f.id))
+            .flat_map(|f| f.paths.iter().filter_map(|path| Path::new(path).parent()))
+            .map(|path| path.to_string_lossy().into_owned()).collect();
         if !result.trashed.is_empty() {
+            refresh.push(trash);
+        }
+        refresh.sort_unstable();
+        refresh.dedup();
+        if !refresh.is_empty() {
             let m = self.matchers.clone();
-            let changed = self.engine.refresh(&[trash], &*m, &|ev| self.on_event(ev));
+            let changed = self.engine.refresh(&refresh, &*m, &|ev| self.on_event(ev));
             self.changed(changed);
         }
         self.flush();
@@ -607,6 +633,7 @@ impl Hub {
     }
 
     pub fn undo(&self, trashed: &[Trashed]) -> (usize, Vec<CleanFailure>) {
+        let _cleanup = self.cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut ok = 0;
         let mut failed = Vec::new();
         let mut dirs = BTreeSet::new();
@@ -632,12 +659,22 @@ impl Hub {
     }
 
     pub fn uninstall(&self, paths: &[String]) -> CleanResult {
+        let _cleanup = self.cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let u = disko_apps::uninstall(paths);
         let mut r = u.result;
         r.deleted.extend(u.deleted);
         r.notes.extend(u.notes);
         self.after_removal(&[], &r);
         r
+    }
+
+    pub fn reset_app(&self, app: &str, paths: &[String]) -> CleanResult {
+        let _cleanup = self.cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let is_kept = |p: &str| self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_kept(p);
+        let result = disko_apps::uninstall::reset(app, paths, &is_kept);
+        self.after_removal(&[], &result);
+        disko_apps::storage::invalidate();
+        result
     }
 
     // ---------- memory & routines ----------

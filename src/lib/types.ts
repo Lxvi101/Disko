@@ -8,6 +8,10 @@ export type Safety = 'safe' | 'review';
 export type Source = 'builtin' | 'user' | 'agent' | 'community';
 
 export type Action =
+  | { type: 'inspect' }
+  | { type: 'evict' }
+  | { type: 'trash-similar'; reference: string }
+  | { type: 'clear-downloads' }
   | { type: 'delete' }
   | { type: 'trash' }
   | { type: 'command'; argv: string[]; label: string };
@@ -84,6 +88,7 @@ export interface CleanResult {
   trashed: Trashed[];
   failed: CleanFailure[];
   skipped: CleanFailure[];
+  notes?: string[];
 }
 
 export interface BootInfo {
@@ -103,6 +108,7 @@ export interface AppInfo {
   app_bytes: number;
   data_bytes: number;
   data_paths: string[];
+  uninstaller?: string;
   last_used?: number;
   running: boolean;
   apple: boolean;

@@ -65,10 +65,18 @@ pub enum Safety {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Action {
+    /// Explain an owner's cleanup option without offering removal in Disko.
+    Inspect,
     /// Delete right away. Only for rebuildable/regrowing data (Safety::Safe).
     Delete,
     /// Move to the macOS Trash so the user can put it back.
     Trash,
+    /// Ask the cloud provider to remove a fully uploaded local copy.
+    Evict,
+    /// Trash visually similar images after verifying that the reference copy still exists.
+    TrashSimilar { reference: String },
+    /// Clear a supported download-list database after saving a recoverable backup.
+    ClearDownloads,
     /// Run the owning tool's own cleanup command instead of touching its files
     /// (e.g. `["brew","cleanup","--prune=all"]`, `["xcrun","simctl","delete","unavailable"]`).
     Command { argv: Vec<String>, label: String },

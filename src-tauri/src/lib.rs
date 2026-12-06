@@ -111,6 +111,12 @@ async fn uninstall(hub: State<'_, HubState>, paths: Vec<String>) -> Result<Clean
 }
 
 #[tauri::command]
+async fn reset_app(hub: State<'_, HubState>, app: String, paths: Vec<String>) -> Result<CleanResult, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.reset_app(&app, &paths)).await
+}
+
+#[tauri::command]
 async fn sessions() -> Result<Value, String> {
     bg(|| json!(disko_apps::sessions())).await
 }
@@ -252,6 +258,7 @@ pub fn run() {
             apps,
             app_storage,
             uninstall,
+            reset_app,
             sessions,
             memory,
             memory_update,

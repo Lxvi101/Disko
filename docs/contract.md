@@ -32,6 +32,9 @@ full disk), settings/memory in `~/Library/Application Support/app.disko`. Nothin
 
 - `Safety::Safe` (rebuildable, regrows): `Action::Delete` or a tool `Command`. One tap.
 - `Safety::Review`: `Action::Trash` (macOS Trash, Undo via `ops::put_back`). One tap, Undo toast.
+- Review actions can also remove a local cloud download, clear a download list with a backup,
+  remove a dated Time Machine snapshot, or explain an action available only through the owner.
+  See [System cleanup](system-clean.md).
 - Root-owned: `admin: true` → one macOS authorization prompt for the batch (`ops::delete_as_admin`).
 - Keep list always wins. In-use paths (`busy`) are skipped.
 - Agents (MCP) never delete permanently: findings go to the Trash or run the owning tool's command.
@@ -55,6 +58,7 @@ All return JSON matching `crates/core/src/types.rs` (camelCase is NOT used; fiel
 | `apps` | – | `AppInfo[]` |
 | `app_storage` | `{ path: string }` (app bundle path, for apps with `storage: true`) | `AppStorage \| null`; its items become cleanable by id through `clean` |
 | `uninstall` | `{ paths: string[] }` (app bundle paths) | `CleanResult` (app + its data + leftovers to Trash) |
+| `reset_app` | `{ app: string, paths: string[] }` (bundle path and selected owned data paths) | `CleanResult` (data to Trash, app stays installed) |
 | `sessions` | – | `AgentTool[]` |
 | `memory` | – | `Memory` |
 | `memory_update` | `{ op: MemoryOp }` | `Memory` |

@@ -171,8 +171,11 @@ fn obj(v: Value) -> Map<String, Value> {
 
 fn action_word(a: &Action) -> String {
     match a {
+        Action::Inspect => "inspect".into(),
+        Action::Evict => "remove local download".into(),
+        Action::ClearDownloads => "clear download history".into(),
         Action::Delete => "delete".into(),
-        Action::Trash => "trash".into(),
+        Action::Trash | Action::TrashSimilar { .. } => "trash".into(),
         Action::Command { label, .. } => format!("command: {}", label),
     }
 }
@@ -181,7 +184,7 @@ fn action_word(a: &Action) -> String {
 /// command, or the Trash. Agents never delete permanently.
 fn mcp_how(f: &Finding) -> String {
     match &f.action {
-        Action::Command { .. } => action_word(&f.action),
+        Action::Command { .. } | Action::Inspect | Action::Evict | Action::ClearDownloads => action_word(&f.action),
         _ => "trash".into(),
     }
 }
@@ -190,6 +193,9 @@ fn mcp_how(f: &Finding) -> String {
 fn trash_request(fs: &[&Finding]) -> CleanRequest {
     let mut req = CleanRequest::default();
     for f in fs {
+        if matches!(f.action, Action::Inspect | Action::Evict | Action::ClearDownloads) {
+            continue;
+        }
         if matches!(f.action, Action::Command { .. }) {
             req.ids.push(f.id.clone());
         } else {
@@ -527,6 +533,9 @@ fn clean(srv: &Server, a: &Value) -> Result<Value, String> {
     let mut planned_bytes = 0u64;
 
     let mut take = |f: &Finding, req: &mut CleanRequest, skipped: &mut Vec<Value>, plan: &mut Vec<Value>| {
+        if matches!(f.action, Action::Inspect | Action::Evict | Action::ClearDownloads) {
+            return skip(skipped, &f.id, "review this in Disko");
+        }
         if let Some(k) = keep.finding_kept_by(f) {
             return skip(skipped, &f.id, &format!("on the keep list ({})", k.pattern));
         }

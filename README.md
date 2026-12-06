@@ -18,13 +18,16 @@ installers that already did their job, coding-agent histories. Then it gets rid 
   Homebrew leftovers, Adobe payloads, dead launch agents…
 - **Apps and agents.** Every app with all its data. Every Claude Code, Codex and T3 Code
   project and session with its size and date.
+- **Mac storage.** Review local Time Machine snapshots, opened Mail attachments, cloud
+  downloads, similar images, download histories and Trash on mounted drives. In Apps, reset
+  selected app data while keeping the app installed. [Cleanup details](docs/system-clean.md)
 - **Memory.** Tell Disko what to keep and what to always clean ("build files every 2 days").
 - **Built for agents.** Disko is an MCP server: your coding agent can ask where the space went,
   explain any path, clean, and teach Disko new kinds of clutter. Connect it from the Memory tab.
 
-It's careful on purpose: system files, your documents, photos, mail, iCloud, keychains and
-anything on your keep list are never touched, and tools with their own cleanup command
-(Homebrew, npm, uv, Xcode simulators…) are cleaned with that command.
+Disko protects system files, keychains, cloud originals, mailbox data and anything on your
+keep list. Personal files require review. Tools with their own cleanup command (Homebrew, npm,
+uv, Xcode simulators…) are cleaned with that command.
 
 ## Download
 

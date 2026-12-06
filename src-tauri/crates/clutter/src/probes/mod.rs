@@ -14,7 +14,10 @@
 
 pub mod deep;
 pub mod docker;
+pub mod history;
+pub mod images;
 pub mod leftovers;
+pub mod maintenance;
 pub mod packages;
 pub mod system;
 pub mod versions;
@@ -135,7 +138,18 @@ pub const ALL: &[Probe] = &[
     ("caches", system::caches),
     ("logs", system::logs),
     ("trash", system::trash),
+    ("mounted-trash", system::mounted_trash),
     ("system", system::probe),
+    ("mail-downloads", maintenance::mail),
+    ("preferences", maintenance::preferences),
+    ("macos-user-caches", maintenance::caches),
+    ("snapshots", maintenance::snapshots),
+    ("storage-audits", maintenance::audits),
+    ("bundle-contents", maintenance::bundle_contents),
+    ("cloud-downloads", maintenance::cloud),
+    ("disk-images", maintenance::disk_images),
+    ("similar-images", images::probe),
+    ("download-history", history::probe),
     ("downloads", system::downloads),
     ("archives", deep::archives),
     ("adobe", deep::adobe),

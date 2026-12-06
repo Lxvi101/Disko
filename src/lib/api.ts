@@ -36,6 +36,7 @@ export const api = {
   apps: () => call<AppInfo[]>('apps'),
   appStorage: (path: string) => call<AppStorage | null>('app_storage', { path }),
   uninstall: (paths: string[]) => call<CleanResult>('uninstall', { paths }),
+  resetApp: (app: string, paths: string[]) => call<CleanResult>('reset_app', { app, paths }),
   sessions: () => call<AgentTool[]>('sessions'),
   memory: () => call<Memory>('memory'),
   memoryUpdate: (op: MemoryOp) => call<Memory>('memory_update', { op }),

@@ -12,5 +12,6 @@ serde_json.workspace = true
 libc.workspace = true
 rayon.workspace = true
 plist.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
 sha2 = "0.10"
 zip = { version = "9", default-features = false, features = ["deflate"] }

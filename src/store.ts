@@ -22,6 +22,7 @@ export interface SelItem {
   safety: Safety;
   /** It goes to the Trash (Undo); otherwise it's deleted or removed by its tool (simctl…). */
   trash?: boolean;
+  retainsPath?: boolean;
   /** Removing it can't be undone (emptying the Trash). Needs press-and-hold. */
   permanent?: boolean;
   busy?: string;
@@ -249,9 +250,11 @@ export const useStore = create<State>((set, get) => ({
     let deleted = 0;
     for (const it of todo) {
       sel.delete(it.key);
-      for (const p of it.paths) gone.set(p, lookupBytes(s.spaceTree, p) ?? it.bytes / it.paths.length);
+      if (!it.retainsPath) {
+        for (const p of it.paths) gone.set(p, lookupBytes(s.spaceTree, p) ?? it.bytes / it.paths.length);
+      }
       if (it.id) { delete findings[it.id]; pending.add(it.id); }
-      if (!it.trash || it.permanent) deleted += it.bytes;
+      if ((!it.trash || it.permanent) && !it.retainsPath) deleted += it.bytes;
     }
     // Findings fully covered by removed paths go too (e.g. removing a folder from the map).
     for (const f of Object.values(findings)) {
@@ -291,6 +294,8 @@ export const useStore = create<State>((set, get) => ({
       get().toast({ kind: 'trash', title: `${fmt(trashedBytes)} moved to Trash`, sub: r.freed ? `${fmt(r.freed)} freed` : undefined, undo: r.trashed });
     } else if (r.freed) {
       get().toast({ kind: 'freed', title: `${fmt(r.freed)} freed` });
+    } else if (r.notes?.length) {
+      get().toast({ kind: 'info', title: r.notes[0] });
     }
     if (notGone.length) {
       const why = [...r.skipped, ...r.failed][0]?.error;
@@ -376,7 +381,7 @@ export const useStore = create<State>((set, get) => ({
 function merge(rs: CleanResult[]): CleanResult {
   return rs.reduce((a, r) => ({
     freed: a.freed + r.freed, removed: [...a.removed, ...r.removed], trashed: [...a.trashed, ...r.trashed],
-    failed: [...a.failed, ...r.failed], skipped: [...a.skipped, ...r.skipped],
+    failed: [...a.failed, ...r.failed], skipped: [...a.skipped, ...r.skipped], notes: [...(a.notes ?? []), ...(r.notes ?? [])],
   }), { freed: 0, removed: [], trashed: [], failed: [], skipped: [] } as CleanResult);
 }
 
@@ -428,7 +433,9 @@ export const sel = {
   finding: (f: Finding): SelItem => ({
     key: `f:${f.id}`, kind: 'finding', id: f.id, paths: f.paths, bytes: f.bytes, title: f.title, icon: f.icon,
     category: f.category, safety: f.safety, permanent: f.category === 'trash', busy: f.busy,
-    trash: f.action.type === 'trash' || (f.safety === 'review' && f.action.type === 'delete'),
+    retainsPath: f.action.type === 'evict' || f.action.type === 'clear-downloads',
+    locked: f.action.type === 'inspect' ? f.why : undefined,
+    trash: f.action.type === 'trash' || f.action.type === 'trash-similar' || (f.safety === 'review' && f.action.type === 'delete'),
   }),
   node: (n: TreeNode): SelItem => ({
     key: `p:${n.path}`, kind: 'path', paths: [n.path], bytes: n.bytes, title: n.name, category: n.clutter,

@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Apple, ChevronRight, Trash2 } from 'lucide-react';
+import { Apple, ChevronRight, RotateCcw, Trash2 } from 'lucide-react';
 import { useStore, sel } from '../store';
+import { api } from '../lib/api';
 import { age, daysSince, splitBytes, bytes } from '../lib/format';
 import { Icon } from '../lib/icons';
 import { Checkbox } from '../components/ui/Checkbox';
@@ -72,10 +73,34 @@ const AppRow: React.FC<{ app: AppInfo; max: number; index: number; onOpen?: () =
   const picked = useStore((s) => s.selection.has(`a:${app.path}`));
   const toggle = useStore((s) => s.toggle);
   const remove = useStore((s) => s.remove);
+  const home = useStore((s) => s.boot?.home);
+  const [reset, setReset] = useState<Set<string> | null>(null);
+  const [resetting, setResetting] = useState(false);
   const item = sel.app(app);
   const totalB = app.app_bytes + app.data_bytes;
   const s = splitBytes(totalB);
   const stale = daysSince(app.last_used) > 90;
+  const owned = home ? app.data_paths.filter((path) => path.startsWith(`${home}/Library/`) && !path.startsWith(`${home}/Library/LaunchAgents/`)) : [];
+  const canReset = !app.apple && !app.uninstaller && !app.bundle_id.toLowerCase().startsWith('com.adobe.') && owned.length > 0;
+  const selectedData = owned.filter((path) => reset?.has(path));
+  async function resetData() {
+    setResetting(true);
+    try {
+      const result = await api.resetApp(app.path, selectedData);
+      const store = useStore.getState();
+      if (result.trashed.length) {
+        store.toast({ kind: 'trash', title: `${app.name} data moved to Trash`, undo: result.trashed });
+        await store.refreshApps();
+      }
+      const issue = result.failed[0] ?? result.skipped[0];
+      if (issue) store.toast({ kind: 'info', title: 'Some app data stayed', sub: issue.error });
+      setReset(null);
+    } catch (error) {
+      useStore.getState().toast({ kind: 'error', title: 'Couldn’t reset app data', sub: String(error) });
+    } finally {
+      setResetting(false);
+    }
+  }
   return (
     <motion.div
       layout
@@ -120,6 +145,12 @@ const AppRow: React.FC<{ app: AppInfo; max: number; index: number; onOpen?: () =
           <Trash2 size={16} /> Uninstall
         </button>
       </Tip>
+      {canReset && (
+        <button className="btn btn-icon !w-10 !h-10" aria-label={`Review data to reset for ${app.name}`}
+          aria-expanded={reset !== null} onClick={(e) => { e.stopPropagation(); setReset(reset === null ? new Set() : null); }}>
+          <RotateCcw size={17} />
+        </button>
+      )}
       {onOpen ? (
         <Tip content={`Everything ${app.name} keeps, item by item`}>
           <button className="btn btn-icon !w-10 !h-10" aria-label={`Manage ${app.name}`} onClick={(e) => { e.stopPropagation(); onOpen(); }}>
@@ -128,6 +159,24 @@ const AppRow: React.FC<{ app: AppInfo; max: number; index: number; onOpen?: () =
         </Tip>
       ) : <span className="w-10 shrink-0" />}
     </div>
+    {canReset && reset !== null && (
+      <div className="glass rounded-[20px] mx-4 mb-2 px-4 py-3">
+        <p className="text-[14px] mb-2">Choose data to move to Trash. {app.name} stays installed.</p>
+        {owned.map((path) => (
+          <label key={path} className="flex items-center gap-2 py-1 text-[13px]">
+            <input type="checkbox" checked={reset.has(path)} disabled={resetting} onChange={(e) => {
+              const next = new Set(reset);
+              if (e.target.checked) next.add(path); else next.delete(path);
+              setReset(next);
+            }} />
+            <span className="truncate" title={path}>{path.replace(home!, '~')}</span>
+          </label>
+        ))}
+        <button className="btn mt-2" disabled={!selectedData.length || app.running || resetting} onClick={resetData}>
+          {app.running ? `Quit ${app.name} to reset` : 'Move selected data to Trash'}
+        </button>
+      </div>
+    )}
     </motion.div>
   );
 };
