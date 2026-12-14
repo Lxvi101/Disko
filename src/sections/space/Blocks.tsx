@@ -99,10 +99,9 @@ const Block: React.FC<{ t: Tile; hue: number; depth: number; ox?: number; oy?: n
             className="relative w-full h-full overflow-hidden"
             style={{
               borderRadius: r,
-              background: `linear-gradient(180deg, ${tint(c, a + 7)}, ${tint(c, a)} 70%)`,
-              boxShadow: `inset 0 0 0 1px ${tint(c, hovered ? 70 : vivid ? 34 : 22)}, inset 0 1px 0 var(--hi)${picked ? ', 0 0 0 3px var(--accent)' : ''}${depth === 1 ? `, 0 18px 36px -30px rgba(0,0,0,${dark ? 0.7 : 0.25})` : ''}`,
-              filter: hovered ? 'brightness(1.08)' : undefined,
-              transition: 'filter 200ms ease, box-shadow 200ms ease',
+              // Flat fill and a hairline: no blurred shadows, filters or transitions to repaint on hover.
+              background: tint(c, hovered ? a + 8 : a),
+              boxShadow: `inset 0 0 0 1px ${tint(c, hovered ? 70 : vivid ? 34 : 22)}${picked ? ', 0 0 0 3px var(--accent)' : ''}`,
               cursor: n.kind === 'dir' ? 'pointer' : 'default',
               color: 'var(--text)',
             }}

@@ -53,7 +53,7 @@ export const Row: React.FC<{ node: MapNode; max: number; index: number; indent?:
 
   // Hovering the map scrolls the matching row into view.
   useEffect(() => {
-    if (hovered && ref.current && !ref.current.matches(':hover')) ref.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (hovered && ref.current && !ref.current.matches(':hover')) ref.current.scrollIntoView({ block: 'nearest' });
   }, [hovered]);
 
   const click = () => {
@@ -63,7 +63,7 @@ export const Row: React.FC<{ node: MapNode; max: number; index: number; indent?:
   };
 
   return (
-    <motion.div layout="position" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.16, delay: Math.min(0.12, index * 0.01) }}>
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.16, delay: Math.min(0.12, index * 0.01) }}>
       <Tip content={node.kind === 'hidden' ? node.why : node.error} className="block">
         <div
           ref={ref}

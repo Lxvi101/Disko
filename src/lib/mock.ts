@@ -759,6 +759,9 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
     }
     case 'rescan': startScan(); return r(null);
     case 'tree': {
+      // Dev hook for profiling: a page can serve its own tree (e.g. a real disk's) instead.
+      const real = (window as unknown as { __diskoTree?: (p: string, d: number) => TreeNode | null }).__diskoTree?.(args.path ?? '/', args.depth ?? 2);
+      if (real) return r(real);
       const n = byPath.get(args.path ?? '/') ?? root;
       return r(view(n, args.depth ?? 2, elapsed()));
     }
@@ -819,6 +822,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
     default: throw new Error(`mock: unknown command ${cmd}`);
   }
 }
+
+(window as unknown as { __diskoEmit?: typeof emit }).__diskoEmit = (...a: Parameters<typeof emit>) => emit(...a);
 
 export async function mockListen(event: string, cb: Cb): Promise<() => void> {
   if (!listeners.has(event)) listeners.set(event, new Set());

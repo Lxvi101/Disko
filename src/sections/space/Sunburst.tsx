@@ -166,6 +166,7 @@ const Wheel: React.FC<{ lay: Layout; size: number }> = ({ lay, size }) => {
     return b;
   }, [R, inner]);
 
+  const haloRef = useRef<{ sig: string; segs: { x0: number; x1: number; r: number; color: string; path: string }[] } | null>(null);
   // Clutter halo: a thin line on the wheel's edge showing where reclaimable space sits, by category.
   const halo = useMemo(() => {
     const per = new Map<Arc, Map<string, number>>();
@@ -195,6 +196,10 @@ const Wheel: React.FC<{ lay: Layout; size: number }> = ({ lay, size }) => {
         x += w;
       }
     }
+    // Clutter updates arrive often; keep the same array (and the cached wheel) when the halo looks the same.
+    const sig = segs.map((g) => `${g.path}|${g.color}|${g.x0.toFixed(4)}|${g.x1.toFixed(4)}|${g.r}`).join(';');
+    if (haloRef.current && haloRef.current.sig === sig) return haloRef.current.segs;
+    haloRef.current = { sig, segs };
     return segs;
   }, [findings, lay, bounds]);
 
@@ -207,26 +212,24 @@ const Wheel: React.FC<{ lay: Layout; size: number }> = ({ lay, size }) => {
   const shown = useRef(new Map<string, { x0: number; x1: number; depth: number; color: string }>());
   const tween = useRef<{ from: Map<string, { x0: number; x1: number; depth: number; color: string }>; t0: number } | null>(null);
   // Only animate changes you can see; small live updates (a cache growing) just redraw.
+  // A disk that keeps changing (builds, agents) snaps instead of morphing over and over.
+  const lastTween = useRef(0);
   useLayoutEffect(() => {
     if (!shown.current.size || reduced() || !visibleChange(shown.current, lay)) return;
-    tween.current = { from: shown.current, t0: performance.now() };
+    const now = performance.now();
+    if (now - lastTween.current < 3000) return;
+    lastTween.current = now;
+    tween.current = { from: shown.current, t0: now };
   }, [lay]);
 
-  const draw = useCallback((now: number) => {
-    const c = cv.current;
-    if (!c) return true;
-    const dpr = window.devicePixelRatio || 1;
-    if (c.width !== Math.round(size * dpr)) { c.width = Math.round(size * dpr); c.height = Math.round(size * dpr); }
-    const ctx = c.getContext('2d')!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, size, size);
-    ctx.translate(size / 2, size / 2);
+  // The full wheel is drawn once into `base` and reused: hovering only darkens it and paints the
+  // hovered branch on top, instead of repainting ~1,000 arcs (with cuts and shading) per pointer move.
+  const base = useRef<{ cv: HTMLCanvasElement; key: unknown[] } | null>(null);
+
+  const paint = useCallback((ctx: CanvasRenderingContext2D, now: number, only: Set<Arc> | null, hovered: Arc | undefined) => {
     const tw = tween.current;
-    const p = tw ? Math.min(1, (now - tw.t0) / TWEEN) : 1;
+    const p = tw && !only ? Math.min(1, (now - tw.t0) / TWEEN) : 1;
     const e = ease(p);
-    const h = hover ? lay.byPath.get(hover) : undefined;
-    const lineage = new Set<Arc>();
-    if (h) { h.ancestors().forEach((a) => lineage.add(a as Arc)); h.descendants().forEach((a) => lineage.add(a as Arc)); }
     const next = new Map<string, { x0: number; x1: number; depth: number; color: string }>();
 
     const sector = (depth: number, x0: number, x1: number, lift: number) => {
@@ -250,16 +253,16 @@ const Wheel: React.FC<{ lay: Layout; size: number }> = ({ lay, size }) => {
     };
 
     let lifted: [number, number, number, string, boolean] | null = null;
-    for (const a of lay.arcs) {
+    for (const a of only ?? lay.arcs) {
       let { x0, x1 } = a;
       if (tw && p < 1) {
         const f = tw.from.get(a.data.path);
         if (f && f.depth === a.depth) { x0 = f.x0 + (a.x0 - f.x0) * e; x1 = f.x1 + (a.x1 - f.x1) * e; }
         else { const m = (a.x0 + a.x1) / 2; x0 = m + (a.x0 - m) * e; x1 = m + (a.x1 - m) * e; }
       }
-      next.set(a.data.path, { x0, x1, depth: a.depth, color: a.color });
-      if (a === h) { lifted = [a.depth, x0, x1, a.color, selected(a.data.path)]; continue; }
-      fill(a.depth, x0, x1, a.color, h && !lineage.has(a) ? 0.22 : 1, 0, selected(a.data.path));
+      if (!only) next.set(a.data.path, { x0, x1, depth: a.depth, color: a.color });
+      if (a === hovered) { lifted = [a.depth, x0, x1, a.color, selected(a.data.path)]; continue; }
+      fill(a.depth, x0, x1, a.color, 1, 0, selected(a.data.path));
     }
     if (tw && p < 1) {
       for (const [path, f] of tw.from) {
@@ -275,21 +278,25 @@ const Wheel: React.FC<{ lay: Layout; size: number }> = ({ lay, size }) => {
     ctx.lineJoin = 'miter';
     ctx.strokeStyle = '#000';
     for (const [depth, x0, x1, lift] of cuts) { sector(depth, x0, x1, lift); ctx.stroke(); }
-    // Soft light falling from above, matching the window's bloom.
-    ctx.globalCompositeOperation = 'source-atop';
-    const g = ctx.createLinearGradient(0, -R, 0, R);
-    g.addColorStop(0, dark ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.14)');
-    g.addColorStop(0.6, 'rgba(255,255,255,0)');
-    g.addColorStop(1, dark ? 'rgba(0,0,0,.12)' : 'rgba(0,0,0,.03)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, R + 6, 0, Math.PI * 2);
-    ctx.fill();
+    if (!only) {
+      // Soft light falling from above, matching the window's bloom.
+      ctx.globalCompositeOperation = 'source-atop';
+      const g = ctx.createLinearGradient(0, -R, 0, R);
+      g.addColorStop(0, dark ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.14)');
+      g.addColorStop(0.6, 'rgba(255,255,255,0)');
+      g.addColorStop(1, dark ? 'rgba(0,0,0,.12)' : 'rgba(0,0,0,.03)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(0, 0, R + 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.globalCompositeOperation = 'source-over';
     // Halo, hugging the outline of the branch that holds the clutter.
     ctx.lineCap = 'round';
     ctx.lineWidth = 3;
+    const hp = hovered?.data.path;
     for (const sgm of halo) {
+      if (only && !(hp && (sgm.path === hp || sgm.path.startsWith(hp + '/')))) continue;
       const r = sgm.r;
       const pad = Math.min(0.004, (sgm.x1 - sgm.x0) / 4);
       const a0 = sgm.x0 - Math.PI / 2 + pad, a1 = sgm.x1 - Math.PI / 2 - pad;
@@ -297,15 +304,61 @@ const Wheel: React.FC<{ lay: Layout; size: number }> = ({ lay, size }) => {
       ctx.beginPath();
       ctx.arc(0, 0, r, a0, a1);
       ctx.strokeStyle = sgm.color;
-      ctx.globalAlpha = h && !(hover && (sgm.path === hover || sgm.path.startsWith(hover + '/'))) ? 0.25 : 0.95;
+      ctx.globalAlpha = 0.95;
       ctx.stroke();
     }
     ctx.lineCap = 'butt';
     ctx.globalAlpha = 1;
-    shown.current = next;
+    if (!only) shown.current = next;
     if (p >= 1) tween.current = null;
     return p >= 1;
-  }, [lay, size, hover, bounds, selected, R, dark, halo]);
+  }, [lay, bounds, selected, R, dark, halo]);
+
+  const draw = useCallback((now: number) => {
+    const c = cv.current;
+    if (!c) return true;
+    const dpr = window.devicePixelRatio || 1;
+    const px = Math.round(size * dpr);
+    if (c.width !== px) { c.width = px; c.height = px; }
+    const ctx = c.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, size, size);
+    ctx.translate(size / 2, size / 2);
+    // While arcs morph, draw everything each frame (no hover emphasis); that ends after TWEEN ms.
+    if (tween.current) return paint(ctx, now, null, undefined);
+
+    const key = [lay, px, paint];
+    let b = base.current;
+    if (!b || b.key.length !== key.length || b.key.some((k, i) => k !== key[i])) {
+      const off = b?.cv ?? document.createElement('canvas');
+      off.width = px; off.height = px;
+      const octx = off.getContext('2d')!;
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.clearRect(0, 0, size, size);
+      octx.translate(size / 2, size / 2);
+      paint(octx, now, null, undefined);
+      b = base.current = { cv: off, key };
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(b.cv, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, (size / 2) * dpr, (size / 2) * dpr);
+
+    const h = hover ? lay.byPath.get(hover) : undefined;
+    if (!h) return true;
+    // Everything outside the hovered branch steps back: a veil in the window's colour…
+    ctx.globalAlpha = 0.78;
+    ctx.fillStyle = dark ? '#0e0f13' : '#ffffff';
+    ctx.beginPath();
+    ctx.arc(0, 0, R + 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    // …and the branch (its parents and everything inside it) is painted again on top.
+    const lineage = new Set<Arc>();
+    h.ancestors().forEach((a) => lineage.add(a as Arc));
+    h.descendants().forEach((a) => lineage.add(a as Arc));
+    paint(ctx, now, new Set(lay.arcs.filter((a) => lineage.has(a))), h);
+    return true;
+  }, [lay, size, hover, R, dark, paint]);
 
   useEffect(() => {
     let id = 0;

@@ -77,10 +77,9 @@ const Bubble: React.FC<{ node: MapNode; x: number; y: number; r: number; index: 
           {...itemProps(pickable ? sel.node(node) : null, { folder: node.kind === 'dir' ? node.path : undefined })}
           className="relative w-full h-full rounded-full flex flex-col items-center justify-center text-center overflow-hidden"
           style={{
-            background: `radial-gradient(120% 95% at 50% 0%, ${tint(base, a + 10)}, ${tint(base, a)} 55%, ${tint(base, Math.max(6, a - 6))})`,
-            boxShadow: `inset 0 0 0 1px ${tint(base, hovered || picked ? 75 : 34)}, inset 0 1px 0 var(--hi), inset 0 -${r * 0.25}px ${r * 0.45}px -${r * 0.3}px ${tint(base, a + 16)}, 0 ${r * 0.14}px ${r * 0.5}px -${r * 0.3}px ${tint(base, 55)}${picked ? `, 0 0 0 3px var(--accent)` : ''}`,
-            transform: hovered ? 'scale(1.02)' : undefined,
-            transition: 'transform 220ms ease, box-shadow 220ms ease',
+            // Flat fill and a hairline: no blurred shadows or hover transforms (they repaint the whole layer in WebKit).
+            background: tint(base, hovered ? a + 10 : a),
+            boxShadow: `inset 0 0 0 1px ${tint(base, hovered || picked ? 75 : 34)}${picked ? `, 0 0 0 3px var(--accent)` : ''}`,
             cursor: node.kind === 'dir' ? 'pointer' : 'default',
           }}
           onClick={(e) => {

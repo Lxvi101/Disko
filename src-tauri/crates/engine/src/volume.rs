@@ -134,12 +134,29 @@ fn gb(b: u64) -> String {
     }
 }
 
+/// Asking for "available for important usage" makes macOS's CacheDelete measure every purgeable
+/// cache on the volume (dozens of queries, logged each time). It changes slowly; ask at most every 30 s.
+fn important_available_cached(root: &str) -> Option<u64> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(String, Instant, Option<u64>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((r, at, v)) = last.as_ref() {
+        if r == root && at.elapsed() < Duration::from_secs(30) {
+            return *v;
+        }
+    }
+    let v = crate::ffi::important_available(root);
+    *last = Some((root.to_string(), Instant::now(), v));
+    v
+}
+
 /// Put the pieces together. `scanned` = bytes the walk found; `unreadable` = folders it couldn't
 /// read; `fda` = whether Disko has Full Disk Access.
 pub fn info(root: &str, apfs: &Apfs, scanned: u64, unreadable: u64, fda: bool) -> VolumeInfo {
     let (total, free, _) = statfs(root).unwrap_or((0, 0, String::new()));
     let used = total.saturating_sub(free);
-    let purgeable = crate::ffi::important_available(root).map(|a| a.saturating_sub(free)).unwrap_or(0);
+    let purgeable = important_available_cached(root).map(|a| a.saturating_sub(free)).unwrap_or(0);
     let mut hidden = Vec::new();
     let mut gap = used.saturating_sub(scanned);
 

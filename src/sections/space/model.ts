@@ -77,6 +77,9 @@ export function merge(n: MapNode): MapNode {
 
 export const isNavigable = (n: TreeNode) => n.kind === 'dir';
 
+/** How often live disk changes may refetch the shown folder. */
+const REFRESH_MS = 3000;
+
 /** Depth each view needs below the current folder. */
 export const DEPTH = { sunburst: 8, bubbles: 2, blocks: 3, list: 1 } as const;
 
@@ -131,8 +134,11 @@ export function useSpaceTree(): { tree: MapNode | null; loading: boolean; error:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, depth, attempt]);
 
-  // Removals, undo, outside changes and the streaming scan: refetch at most ~1/s, and keep the
-  // current tree when nothing visible changed so views don't re-layout or re-animate.
+  // Removals, undo, outside changes and the streaming scan: refetch at most every 3 s, one request
+  // at a time, only when a change lies inside the shown folder, and keep the current tree when
+  // nothing visible changed so views don't re-layout or re-animate. (A busy disk changes every
+  // second; removals already show at once through `gone`.)
+  const busy = useRef(false);
   const accept = (t: TreeNode | null) => {
     if (!t) return;
     keep(t);
@@ -141,14 +147,18 @@ export function useSpaceTree(): { tree: MapNode | null; loading: boolean; error:
   };
   useEffect(() => {
     if (!version && !scanTick) return;
+    const changed = useStore.getState().changedPaths;
+    if (version && changed && path !== '/' && !changed.some((c) => c === path || c.startsWith(path + '/') || path.startsWith(c + '/'))) return;
     const run = () => {
+      if (busy.current) { timer.current = window.setTimeout(run, 500); return; }
+      busy.current = true;
       last.current = performance.now();
-      api.tree(path === '/' ? null : path, depth).then(accept).catch(() => {});
+      api.tree(path === '/' ? null : path, depth).then(accept).catch(() => {}).finally(() => { busy.current = false; });
     };
     const since = performance.now() - last.current;
     clearTimeout(timer.current);
-    if (since > 1000) run();
-    else timer.current = window.setTimeout(run, 1000 - since);
+    if (since > REFRESH_MS) run();
+    else timer.current = window.setTimeout(run, REFRESH_MS - since);
     return () => clearTimeout(timer.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version, scanTick]);

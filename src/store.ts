@@ -71,6 +71,8 @@ interface State {
   gone: Map<string, number>;
   /** Bumped when the disk tree changed (removals, undo, FSEvents): refetch now. */
   treeVersion: number;
+  /** Folders the last disk change touched (`tree:changed`); null when a removal or undo bumped `treeVersion`. */
+  changedPaths: string[] | null;
   /** Bumped on every streaming scan:tree: refetch at most ~1/s. */
   scanTick: number;
   /** The folder the Space map shows, and its tree as last fetched. */
@@ -165,6 +167,7 @@ export const useStore = create<State>((set, get) => ({
   offloading: new Set(),
   gone: new Map(),
   treeVersion: 0,
+  changedPaths: null,
   scanTick: 0,
   spacePath: '/',
   spaceTree: null,
@@ -204,7 +207,7 @@ export const useStore = create<State>((set, get) => ({
         return { findings: next, selection: sel };
       })),
       on('tree:changed', ({ paths }) => {
-        set((s) => ({ treeVersion: s.treeVersion + 1 }));
+        set((s) => ({ treeVersion: s.treeVersion + 1, changedPaths: paths }));
         // Large files come from the tree: any change can matter. Cloud only when its folders change.
         if (get().large) staleLarge = true;
         if (get().cloud && touchesCloud(paths, get().boot?.home ?? '')) staleCloud = true;
@@ -334,7 +337,7 @@ export const useStore = create<State>((set, get) => ({
       get().refreshClutter();
       if (appPaths.length) get().refreshApps();
     }
-    set((st) => ({ busyRemoving: false, treeVersion: st.treeVersion + 1 }));
+    set((st) => ({ busyRemoving: false, treeVersion: st.treeVersion + 1, changedPaths: null }));
     const trashedBytes = r.trashed.reduce((a, t) => a + t.bytes, 0);
     if (r.trashed.length) {
       get().toast({ kind: 'trash', title: `${fmt(trashedBytes)} moved to Trash`, sub: r.freed ? `${fmt(r.freed)} freed` : undefined, undo: r.trashed });
@@ -351,7 +354,7 @@ export const useStore = create<State>((set, get) => ({
     window.setTimeout(() => {
       const g = new Map(get().gone);
       for (const it of todo) for (const p of it.paths) g.delete(p);
-      set((st) => ({ gone: g, treeVersion: st.treeVersion + 1 }));
+      set((st) => ({ gone: g, treeVersion: st.treeVersion + 1, changedPaths: null }));
     }, 2500);
   },
 
@@ -369,7 +372,7 @@ export const useStore = create<State>((set, get) => ({
     }
     get().refreshClutter();
     if (get().apps) get().refreshApps();
-    set((s) => ({ treeVersion: s.treeVersion + 1 }));
+    set((s) => ({ treeVersion: s.treeVersion + 1, changedPaths: null }));
   },
 
   toast: (t) => {
