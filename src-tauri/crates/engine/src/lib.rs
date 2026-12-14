@@ -24,6 +24,7 @@
 //! | [`Engine::list`] | One folder's children, nothing folded except its own small files. |
 //! | [`Engine::search`] | Case-insensitive name search over folders and kept files, largest first. |
 //! | [`Engine::largest_files`] | Biggest kept files (≥ `min_file`), optionally below a folder. |
+//! | [`Engine::largest_files_in`] | Same, below several roots, skipping folders a filter rules out. |
 //! | [`Engine::size_of`] | One node without children. |
 //! | [`Engine::matched_at`] | Current totals of the matched folders at/above the given paths. |
 //! | [`Engine::matched_under`] | Every matched folder/file at/below a path (None = all): rebuild findings after `load_snapshot`. |
@@ -460,6 +461,39 @@ impl Engine {
                 },
             };
             hits.into_iter().map(|i| t.flat(i)).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Biggest kept files of at least `min_bytes` below `roots`, largest first. Folders smaller
+    /// than `min_bytes` are never entered, and `skip(path, name)` can rule out a folder (and
+    /// everything in it), so this stays fast on a whole-disk tree.
+    pub fn largest_files_in(&self, roots: &[String], limit: usize, min_bytes: u64, skip: &dyn Fn(&str, &str) -> bool) -> Vec<TreeNode> {
+        self.with_view(|t| {
+            let mut stack: Vec<(u32, String)> = roots.iter().filter_map(|r| t.lookup(r).map(|i| (i, r.trim_end_matches('/').to_string()))).collect();
+            let mut seen = HashSet::new();
+            let mut cand: Vec<(u64, u32)> = Vec::new();
+            while let Some((i, p)) = stack.pop() {
+                if !seen.insert(i) {
+                    continue;
+                }
+                for c in t.children(i) {
+                    let u = c as usize;
+                    if t.bytes[u] < min_bytes.max(1) {
+                        continue;
+                    }
+                    if t.flags[u] & F_FILE != 0 {
+                        cand.push((t.bytes[u], c));
+                    } else if t.is_dir(c) {
+                        let name = t.name(c);
+                        let cp = format!("{p}/{name}");
+                        if !skip(&cp, name) {
+                            stack.push((c, cp));
+                        }
+                    }
+                }
+            }
+            top_k(limit, cand.into_iter()).into_iter().map(|i| t.flat(i)).collect()
         })
         .unwrap_or_default()
     }

@@ -41,25 +41,25 @@ export const UpdatePrompt: React.FC = () => {
     <AnimatePresence>
       {update && (
         <motion.div
-          initial={{ opacity: 0, y: -16 }}
+          initial={{ opacity: 0, y: -8 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -16 }}
+          exit={{ opacity: 0, y: -8 }}
           transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-          className="fixed top-[76px] right-5 z-[100] w-[330px] glass-strong rounded-2xl p-4 flex items-start gap-3"
+          className="fixed top-[60px] right-4 z-[100] w-[300px] glass-strong rounded-[12px] p-[14px] flex items-start gap-2.5"
         >
-          <Download size={20} className="mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
+          <Download size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
           <div className="flex-1 min-w-0">
-            <div className="text-[15px] font-semibold">Disko {update.version} is here</div>
-            <div className="text-[13px] mt-0.5 leading-snug break-words" style={{ color: error ? 'var(--danger)' : 'var(--muted)' }}>
+            <div className="font-semibold">Disko {update.version} is here</div>
+            <div className="text-[11px] mt-0.5 leading-[14px] break-words" style={{ color: error ? 'var(--danger)' : 'var(--muted)' }}>
               {error ?? (progress !== null ? `Downloading… ${Math.round(progress * 100)}%` : `You have ${update.currentVersion}.`)}
             </div>
             {progress === null && (
-              <button className="btn btn-primary mt-3 !h-9" onClick={install}>{error ? 'Try again' : 'Install and restart'}</button>
+              <button className="btn btn-primary mt-2.5" onClick={install}>{error ? 'Try again' : 'Install and restart'}</button>
             )}
           </div>
           {progress === null && (
-            <button className="btn btn-ghost btn-icon !w-8 !h-8 -mr-1 -mt-1" aria-label="Later" onClick={() => setUpdate(null)}>
-              <X size={16} />
+            <button className="btn btn-ghost btn-icon btn-sm -mr-1 -mt-1" aria-label="Later" onClick={() => setUpdate(null)}>
+              <X />
             </button>
           )}
         </motion.div>

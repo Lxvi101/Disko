@@ -1,20 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronLeft, Lock, Repeat, Sparkles, Terminal, Trash2, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Lock, Repeat, Terminal, Trash2, X } from 'lucide-react';
 import { useStore, sel } from '../store';
 import { api } from '../lib/api';
-import { age, splitBytes } from '../lib/format';
+import { age, bytes } from '../lib/format';
 import { Glyph, Icon } from '../lib/icons';
 import { Checkbox } from '../components/ui/Checkbox';
 import { itemProps } from '../lib/interact';
 import { Tip } from '../components/ui/Tip';
+import { ToolbarItems, ToolbarSub } from '../components/shell/Toolbar';
 import type { AppInfo, AppStorage, Finding, StorageGroup } from '../lib/types';
 
 type Sort = 'size' | 'used';
 
 /**
  * One app's storage page inside the Apps section: every simulator, runtime, cache … as rows the
- * user picks from. Rows are findings, so the global selection and SelectionBar remove them the
+ * user picks from. Rows are findings, so the global selection and the status bar remove them the
  * same way as clutter: one tap, Trash + Undo for anything that isn't rebuildable.
  */
 export const AppStorageView: React.FC<{ app: AppInfo; onBack: () => void }> = ({ app, onBack }) => {
@@ -59,139 +60,126 @@ export const AppStorageView: React.FC<{ app: AppInfo; onBack: () => void }> = ({
   }, [data, hidden, sort]);
   const total = groups.reduce((a, g) => a + g.bytes, 0);
   const count = groups.reduce((a, g) => a + g.items.length, 0);
-  const t = splitBytes(total);
   const safe = groups.flatMap((g) => g.items).filter((f) => f.safety === 'safe' && !f.busy);
   const safeBytes = safe.reduce((a, f) => a + f.bytes, 0);
 
   return (
-    <div className="scroll h-full px-7 pb-32">
-      <button className="no-drag btn btn-ghost !h-9 !px-3 -ml-3 mb-2 !text-[14px] muted" onClick={onBack}>
-        <ChevronLeft size={18} /> Apps
-      </button>
-
-      {/* Hero: the app and what it keeps */}
-      <div className="flex items-end gap-6 pb-7 flex-wrap">
-        <Icon iconKey={app.icon} size={88} />
-        <div className="min-w-0">
-          <div className="text-[17px] font-medium muted truncate">{app.name}{data?.app.version && <span className="dim"> {data.app.version}</span>}</div>
-          <div className="flex items-baseline gap-2 mt-1">
-            {data === undefined
-              ? <span className="h-[58px] w-[180px] rounded-2xl shimmer inline-block" />
-              : <><span className="hero-num text-[64px] leading-[0.9]">{t.value}</span><span className="num unit text-[24px]">{t.unit}</span></>}
-          </div>
-          {data !== undefined && <div className="text-[15px] font-medium dim mt-2">{count} {count === 1 ? 'item' : 'items'}</div>}
-        </div>
-        <div className="flex-1" />
+    <div className="h-full flex flex-col min-h-0">
+      <ToolbarSub>
+        <span className="no-drag inline-flex items-center gap-1">
+          <button className="inline-flex items-center gap-0.5 h-5 pl-0.5 pr-1.5 rounded-[5px] row-hover" onClick={onBack}><ChevronLeft size={14} /> Apps</button>
+          <ChevronRight size={11} className="opacity-60" />
+          <Icon iconKey={app.icon} size={14} />
+          <span style={{ color: 'var(--text)' }}>{app.name}</span>
+          {data?.app.version && <span>{data.app.version}</span>}
+          {data !== undefined && <span className="ml-1.5">{bytes(total)} · {count} {count === 1 ? 'item' : 'items'}</span>}
+        </span>
+      </ToolbarSub>
+      <ToolbarItems>
         {data && (
-          <div className="flex items-center gap-3">
-            {safe.length > 1 && (
-              <button className="btn !h-10" onClick={() => removeNow(safe)}>
-                <Sparkles size={16} /> Clean rebuildable · <span className="num">{splitBytes(safeBytes).value} {splitBytes(safeBytes).unit}</span>
-              </button>
-            )}
-            <div className="no-drag seg rounded-full p-1 flex gap-0.5">
-              {(['size', 'used'] as Sort[]).map((s) => (
-                <button key={s} onClick={() => setSort(s)} className="relative h-8 px-4 rounded-full text-[13.5px] font-medium transition-colors" style={{ color: sort === s ? 'var(--text)' : 'var(--muted)' }}>
-                  {sort === s && <motion.span layoutId="storage-sort" className="absolute inset-0 rounded-full seg-on" transition={{ type: 'spring', stiffness: 420, damping: 40 }} />}
-                  <span className="relative">{s === 'size' ? 'Biggest' : 'Least used'}</span>
-                </button>
+          <>
+            <div className="seg no-drag">
+              {(['size', 'used'] as Sort[]).map((k) => (
+                <button key={k} onClick={() => setSort(k)} className={sort === k ? 'on seg-on' : ''}>{k === 'size' ? 'Biggest' : 'Least Used'}</button>
               ))}
             </div>
-          </div>
+            {safe.length > 1 && (
+              <Tip content="Everything here your tools rebuild by themselves" side="bottom">
+                <button className="btn" onClick={() => removeNow(safe)}>Clean Rebuildable <span className="num opacity-70">{bytes(safeBytes)}</span></button>
+              </Tip>
+            )}
+          </>
         )}
-      </div>
+      </ToolbarItems>
 
-      {data === undefined && <div className="flex flex-col gap-3">{Array.from({ length: 6 }, (_, i) => <div key={i} className="h-[64px] rounded-3xl shimmer" />)}</div>}
-      {data === null && <div className="muted text-[16px] py-16 text-center">Couldn’t read what {app.name} keeps.</div>}
+      {data === null && <div className="muted py-16 text-center">Couldn’t read what {app.name} keeps.</div>}
       {data && !groups.length && (
-        <div className="flex flex-col items-center justify-center py-20 text-center">
-          <Sparkles size={44} strokeWidth={1.4} style={{ color: 'var(--accent-text)' }} />
-          <div className="text-[26px] font-semibold tracking-[-0.03em] mt-4">Nothing to sort out</div>
+        <div className="flex-1 flex flex-col items-center justify-center gap-2 pb-16">
+          <span className="w-10 h-10 rounded-full flex items-center justify-center" style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}><Check size={20} strokeWidth={2.2} /></span>
+          <div className="text-[17px] font-semibold mt-1">Nothing to sort out</div>
         </div>
       )}
-
-      <div className="flex flex-col gap-4">
-        <AnimatePresence initial={false}>
-          {groups.map((g) => <GroupCard key={g.id} g={g} onRemove={removeNow} />)}
-        </AnimatePresence>
-      </div>
+      {(data === undefined || (data && groups.length > 0)) && (
+        <>
+          <div className="th">
+            <span className="w-[14px]" />
+            <span className="flex-1">Name</span>
+            <span className="w-[64px]" />
+            <span className="w-[96px]">Last used</span>
+            <span className="w-[128px] text-right">Size</span>
+            <span className="w-[20px]" />
+          </div>
+          <div className="scroll flex-1 min-h-0 pb-6 zebra">
+            {data === undefined && Array.from({ length: 8 }, (_, i) => <div key={i} className="tr"><div className="h-3 rounded shimmer flex-1" style={{ opacity: 1 - i * 0.1 }} /></div>)}
+            {groups.map((g) => <GroupRows key={g.id} g={g} onRemove={removeNow} max={Math.max(1, ...groups.flatMap((x) => x.items.map((f) => f.bytes)))} />)}
+          </div>
+        </>
+      )}
     </div>
   );
 };
 
-const GroupCard: React.FC<{ g: StorageGroup; onRemove: (items: Finding[]) => void }> = ({ g, onRemove }) => {
-  const selection = useStore((s) => s.selection);
+const GroupRows: React.FC<{ g: StorageGroup; onRemove: (items: Finding[]) => void; max: number }> = ({ g, onRemove, max }) => {
+  const picked = useStore((s) => g.items.reduce((a, f) => a + (s.selection.has(`f:${f.id}`) ? 1 : 0), 0));
   const setMany = useStore((s) => s.setMany);
   const all = g.items.filter((f) => !f.busy).map(sel.finding);
-  const picked = all.filter((i) => selection.has(i.key)).length;
-  const s = splitBytes(g.bytes);
+  const bytesNow = g.items.reduce((a, f) => a + f.bytes, 0);
   return (
-    <motion.div layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96 }} className="glass rounded-[26px] overflow-hidden">
-      <div className="flex items-center gap-4 px-5 pt-5 pb-3">
-        <Glyph name={g.icon} size={44} />
-        <div className="flex-1 min-w-0">
-          <div className="text-[15px] font-medium muted truncate">{g.title}<span className="dim"> · {g.items.length}</span></div>
-          <div className="flex items-baseline gap-1.5 mt-0.5">
-            <span className="num text-[26px] font-semibold leading-none tracking-[-0.035em]">{s.value}</span>
-            <span className="num text-[14px] unit">{s.unit}</span>
-          </div>
-        </div>
-        {all.length > 1 && (
-          <label className="flex items-center gap-2.5 cursor-pointer select-none" onClick={() => setMany(all, picked !== all.length)}>
-            <span className="muted text-[13.5px]">{picked ? `${picked} selected` : 'Select all'}</span>
-            <Checkbox checked={picked === all.length} mixed={picked > 0 && picked < all.length} onChange={(v) => setMany(all, v)} />
-          </label>
-        )}
+    <>
+      <div className="tr grp">
+        <Checkbox checked={picked > 0 && picked === all.length} mixed={picked > 0 && picked < all.length} disabled={!all.length} onChange={(v) => setMany(all, v)} />
+        <span className="flex-1 min-w-0 flex items-center gap-2">
+          <Glyph name={g.icon} size={18} />
+          <span className="truncate">{g.title}</span>
+          <span className="dim font-normal text-[11px] num">{g.items.length}</span>
+          {g.note && <span className="dim font-normal text-[11px] truncate">{g.note}</span>}
+        </span>
+        <span className="w-[64px]" />
+        <span className="w-[96px]" />
+        <span className="w-[128px] text-right num">{bytes(bytesNow)}</span>
+        <span className="w-[20px]" />
       </div>
-      {g.note && <div className="dim text-[13px] px-5 -mt-1 pb-2">{g.note}</div>}
-      <div className="px-2 pb-3">
-        <AnimatePresence initial={false}>
-          {g.items.map((f) => <ItemRow key={f.id} f={f} onRemove={onRemove} />)}
-        </AnimatePresence>
-      </div>
-    </motion.div>
+      <AnimatePresence initial={false}>
+        {g.items.map((f) => <ItemRow key={f.id} f={f} onRemove={onRemove} max={max} />)}
+      </AnimatePresence>
+    </>
   );
 };
 
-const ItemRow: React.FC<{ f: Finding; onRemove: (items: Finding[]) => void }> = ({ f, onRemove }) => {
+const ItemRow: React.FC<{ f: Finding; onRemove: (items: Finding[]) => void; max: number }> = ({ f, onRemove, max }) => {
   const picked = useStore((s) => s.selection.has(`f:${f.id}`));
   const toggle = useStore((s) => s.toggle);
   const item = sel.finding(f);
-  const s = splitBytes(f.bytes);
-  const row = (
-    <div
-      {...itemProps(item)}
-      className="group flex items-center gap-4 px-3 py-2.5 rounded-2xl row-hover"
-      style={{ opacity: f.busy ? 0.5 : 1, background: picked ? 'var(--accent-soft)' : undefined }}
-      onClick={() => !f.busy && toggle(item)}
-    >
-      <Checkbox checked={picked} disabled={!!f.busy} onChange={() => toggle(item)} />
-      <Icon iconKey={f.icon} size={40} />
-      <div className="flex-1 min-w-0">
-        <div className="text-[15.5px] font-medium truncate">{f.title}</div>
-        {(f.busy || f.detail) && (
-          <div className="text-[13px] truncate mt-0.5" style={{ color: f.busy ? 'var(--warn)' : 'var(--muted)' }}>{f.busy ?? f.detail}</div>
-        )}
-      </div>
-      <div className="flex items-center gap-2.5 dim shrink-0">
-        {f.action.type === 'command' && <Tip content={<>Removed with <b>{f.action.label}</b>, not by touching its files</>}><Terminal size={15} /></Tip>}
-        {f.regrows && <Tip content="Comes back by itself"><Repeat size={15} /></Tip>}
-        {f.admin && <Tip content="Needs your Mac password"><Lock size={15} /></Tip>}
-        {f.safety === 'review' && f.action.type === 'trash' && <Tip content="Goes to the Trash, so you can put it back"><Trash2 size={15} /></Tip>}
-      </div>
-      <span className="muted text-[13px] w-[96px] text-right shrink-0">{age(f.last_used)}</span>
-      <div className="w-[96px] text-right shrink-0">
-        <span className="num font-semibold text-[18px]">{s.value}</span>
-        <span className="num text-[13px] unit ml-1">{s.unit}</span>
-      </div>
-      <button className={`btn btn-icon !w-9 !h-9 ${f.busy ? 'invisible' : 'opacity-0 group-hover:opacity-100'}`} aria-label="Remove" disabled={!!f.busy} onClick={(e) => { e.stopPropagation(); onRemove([f]); }}>
-        <X size={17} />
-      </button>
-    </div>
-  );
   return (
-    <motion.div layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 60, height: 0, transition: { duration: 0.22 } }}>
-      {row}
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}>
+      <div {...itemProps(item)} className={`tr group ${picked ? 'sel' : ''} ${f.busy ? 'off' : ''}`} onClick={() => !f.busy && toggle(item)}>
+        <Checkbox checked={picked} disabled={!!f.busy} onChange={() => toggle(item)} />
+        <span className="flex-1 min-w-0 flex items-center gap-2 pl-[20px]">
+          <Icon iconKey={f.icon} size={16} />
+          <span className="truncate shrink-0 max-w-[55%]">{f.title}</span>
+          {(f.busy || f.detail) && <span className="truncate text-[11px]" style={{ color: f.busy ? 'var(--warn)' : 'var(--dim)' }}>{f.busy ?? f.detail}</span>}
+        </span>
+        <span className="w-[64px] flex items-center justify-end gap-1.5 dim">
+          {f.action.type === 'command' && <Tip content={<>Removed with <b>{f.action.label}</b>, not by touching its files</>}><Terminal size={12} /></Tip>}
+          {f.regrows && <Tip content="Comes back by itself"><Repeat size={12} /></Tip>}
+          {f.admin && <Tip content="Needs your Mac password"><Lock size={12} /></Tip>}
+          {f.safety === 'review' && f.action.type === 'trash' && <Tip content="Goes to the Trash, so you can put it back"><Trash2 size={12} /></Tip>}
+        </span>
+        <span className="w-[96px] muted text-[12px] truncate">{age(f.last_used)}</span>
+        <span className="w-[128px] flex items-center justify-end gap-2 num">
+          <span className="sizebar"><i style={{ width: `${Math.max(3, (f.bytes / max) * 100)}%`, background: picked ? 'var(--text)' : 'var(--accent-text)', opacity: picked ? 1 : 0.7 }} /></span>
+          <span className="w-[62px] text-right">{bytes(f.bytes)}</span>
+        </span>
+        <span className="w-[20px] flex justify-end">
+          {!f.busy && (
+            <Tip content="Remove">
+              <button className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center opacity-0 group-hover:opacity-100 row-hover" aria-label="Remove" onClick={(e) => { e.stopPropagation(); onRemove([f]); }}>
+                <X size={12} />
+              </button>
+            </Tip>
+          )}
+        </span>
+      </div>
     </motion.div>
   );
 };

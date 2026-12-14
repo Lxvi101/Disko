@@ -2,7 +2,7 @@
 
 export type Category =
   | 'build' | 'cache' | 'packages' | 'developer' | 'leftovers' | 'old-versions' | 'installers'
-  | 'logs' | 'agent-data' | 'containers' | 'extras' | 'forgotten' | 'trash';
+  | 'logs' | 'agent-data' | 'containers' | 'extras' | 'forgotten' | 'trash' | 'temp';
 
 export type Safety = 'safe' | 'review';
 export type Source = 'builtin' | 'user' | 'agent' | 'community';
@@ -143,6 +143,18 @@ export interface AgentSession {
   started?: number;
   last_used?: number;
   paths: string[];
+  /** "session" | "worktree" | "scratch" */
+  kind: string;
+  /** In use right now ("Running in Codex"): can't be removed. */
+  busy?: string;
+  /** Worth knowing before removing ("2 commits not pushed"). */
+  warning?: string;
+  /** The tool deletes it itself ("Deleted in Codex"): permanent, keeps the tool's database right. */
+  native?: string;
+  /** Of `bytes`, what sits in the tool's shared database. */
+  db_bytes?: number;
+  /** Nothing needs it any more, and why. */
+  left_behind?: string;
 }
 
 export interface AgentProject {
@@ -151,7 +163,12 @@ export interface AgentProject {
   bytes: number;
   last_used?: number;
   sessions: AgentSession[];
+  /** The project folder no longer exists. */
+  missing?: boolean;
 }
+
+/** Something a tool keeps for all its sessions (database, logs, packages). `paths` empty: kept. */
+export interface AgentShared { label: string; bytes: number; paths: string[]; why: string }
 
 export interface AgentTool {
   tool: string;
@@ -159,6 +176,10 @@ export interface AgentTool {
   icon: string;
   bytes: number;
   projects: AgentProject[];
+  roots?: string[];
+  /** What removing sessions can give back. */
+  session_bytes?: number;
+  shared?: AgentShared[];
 }
 
 export interface KeepEntry { id: string; pattern: string; note?: string; source: 'user' | 'agent'; added: number }
@@ -221,4 +242,62 @@ export interface Events {
   'tree:changed': { paths: string[] };
   volume: VolumeInfo;
   memory: Memory;
+  /** The menu bar popover just opened: refresh what it shows. */
+  'popover:shown': null;
 }
+
+/** One of your biggest files (`large_files`). */
+export interface LargeFile {
+  path: string;
+  name: string;
+  bytes: number;
+  modified?: number;
+  /** Last opened, when newer than modified. */
+  opened?: number;
+  kind: 'video' | 'audio' | 'image' | 'disk-image' | 'archive' | 'installer' | 'model' | 'document' | 'other';
+  /** In iCloud Drive or a cloud folder: can be offloaded instead of removed. */
+  cloud: boolean;
+  protected: boolean;
+}
+
+/** iCloud Drive, a CloudStorage provider (Google Drive, Dropbox, OneDrive, Box …) or the Photos library. */
+export interface CloudPlace {
+  id: string;
+  provider: 'icloud' | 'photos' | 'google-drive' | 'dropbox' | 'onedrive' | 'box' | 'cloud' | string;
+  title: string;
+  account?: string;
+  path: string;
+  local_bytes: number;
+  cloud_bytes: number;
+  local_files: number;
+  can_offload: boolean;
+  note?: string;
+  originals_bytes?: number;
+  items: CloudItem[];
+}
+
+export interface CloudItem {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  local_bytes: number;
+  local_files: number;
+  modified?: number;
+}
+
+/** A Steam game or CrossOver bottle. */
+export interface Game {
+  id: string;
+  launcher: 'steam' | 'crossover' | string;
+  launcher_name: string;
+  name: string;
+  path: string;
+  bytes: number;
+  last_used?: number;
+  icon: string;
+  /** Set: the launcher uninstalls it (Steam's own dialog). Unset: it goes to the Trash. */
+  uninstall_url?: string;
+  running: boolean;
+}
+
+export interface MenubarSettings { stay_running: boolean }

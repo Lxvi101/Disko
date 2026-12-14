@@ -1,218 +1,211 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Clock, Lock, Repeat, Sparkles, Terminal, Trash2, X, ChevronDown } from 'lucide-react';
+import { Check, ChevronRight, Clock, CloudDownload, History, Info, Lock, Repeat, Search, Terminal, Trash2, X } from 'lucide-react';
 import { useStore, sel } from '../store';
 import { api } from '../lib/api';
-import { CATEGORIES, type CategoryMeta } from '../lib/categories';
-import { age, splitBytes, bytes } from '../lib/format';
-import { GlassIcon, Icon } from '../lib/icons';
+import { CATEGORIES, tint, type CategoryMeta } from '../lib/categories';
+import { age, bytes, count } from '../lib/format';
+import { Icon } from '../lib/icons';
 import { Checkbox } from '../components/ui/Checkbox';
 import { itemProps } from '../lib/interact';
-import { HoldButton } from '../components/ui/HoldButton';
 import { Tip } from '../components/ui/Tip';
+import { ToolbarItems, ToolbarSub } from '../components/shell/Toolbar';
 import type { Category, Finding, Routine } from '../lib/types';
 
+type SortKey = 'size' | 'name' | 'used';
+
+/** What removing it would give back: findings that only explain something (`inspect`) count as nothing. */
+const cleanupBytes = (f: Finding) => (f.action.type === 'inspect' ? 0 : f.bytes);
+interface Group { meta: CategoryMeta; items: Finding[]; bytes: number; held: number }
+
+/** Everything Disko found, as one table grouped by kind. Select rows, then Remove in the status bar. */
 export const Clutter: React.FC = () => {
   const findings = useStore((s) => s.findings);
-  const scanning = useStore((s) => !!s.progress && s.progress.phase !== 'done');
+  const scanning = useStore((s) => !!s.progress && s.progress.phase !== 'done' && s.progress.phase !== 'none');
   const remove = useStore((s) => s.remove);
-  const [open, setOpen] = useState<Category | null>(null);
+  const hasSelection = useStore((s) => s.selection.size > 0);
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'size', desc: true });
+  const [open, setOpen] = useState<Set<Category> | null>(null);
+
   const list = useMemo(() => Object.values(findings), [findings]);
-  const cleanupBytes = (f: Finding) => f.action.type === 'inspect' ? 0 : f.bytes;
-  const total = list.reduce((a, f) => a + cleanupBytes(f), 0);
-  const safe = list.filter((f) => f.safety === 'safe' && !f.busy && f.category !== 'trash');
+  // Only what can go now counts; things in use or refused (`busy`) are listed but not added up,
+  // and findings that only explain something (`inspect`) never count.
+  const total = list.reduce((a, f) => a + (f.busy ? 0 : cleanupBytes(f)), 0);
+  const heldBytes = list.reduce((a, f) => a + (f.busy ? cleanupBytes(f) : 0), 0);
+  const safe = list.filter((f) => f.safety === 'safe' && !f.busy && f.category !== 'trash' && f.action.type !== 'inspect');
   const safeBytes = safe.reduce((a, f) => a + f.bytes, 0);
-  const groups = useMemo(() => {
+
+  const groups: Group[] = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const match = (f: Finding) => !q || f.title.toLowerCase().includes(q) || (f.detail ?? '').toLowerCase().includes(q) || f.paths.some((p) => p.toLowerCase().includes(q));
     const m = new Map<Category, Finding[]>();
-    for (const f of list) m.set(f.category, [...(m.get(f.category) ?? []), f]);
+    for (const f of list) if (match(f)) m.set(f.category, [...(m.get(f.category) ?? []), f]);
+    const dir = sort.desc ? -1 : 1;
+    const cmp = (a: Finding, b: Finding) =>
+      (a.busy ? 1 : 0) - (b.busy ? 1 : 0) ||
+      (sort.key === 'name' ? dir * a.title.localeCompare(b.title) : sort.key === 'used' ? dir * ((a.last_used ?? 0) - (b.last_used ?? 0)) : dir * (a.bytes - b.bytes));
+    const sum = (items: Finding[], busy: boolean) => items.reduce((a, f) => a + (!!f.busy === busy ? cleanupBytes(f) : 0), 0);
     return CATEGORIES.filter((c) => m.has(c.id))
-      .map((c) => ({ meta: c, items: m.get(c.id)!.sort((a, b) => b.bytes - a.bytes), bytes: m.get(c.id)!.reduce((a, f) => a + cleanupBytes(f), 0) }))
-      .sort((a, b) => (a.meta.id === 'trash' ? 1 : b.meta.id === 'trash' ? -1 : b.bytes - a.bytes));
-  }, [list]);
-  const t = splitBytes(total);
+      .map((c) => {
+        const items = m.get(c.id)!.sort(cmp);
+        return { meta: c, items, bytes: sum(items, false), held: sum(items, true) };
+      })
+      .sort((a, b) => (a.meta.id === 'trash' ? 1 : b.meta.id === 'trash' ? -1 : sort.key === 'name' ? dir * a.meta.label.localeCompare(b.meta.label) : b.bytes - a.bytes || b.held - a.held));
+  }, [list, query, sort]);
+
+  // The biggest group starts open; after that the user decides.
+  const isOpen = (id: Category) => (open ? open.has(id) : groups[0]?.meta.id === id) || !!query.trim();
+  const toggleOpen = (id: Category) => {
+    const next = new Set(open ?? (groups[0] ? [groups[0].meta.id] : []));
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setOpen(next);
+  };
+  const max = Math.max(1, ...list.map((f) => f.bytes));
+  const head = (key: SortKey, label: string, cls: string) => (
+    <span className={cls}>
+      <button className={sort.key === key ? 'on' : ''} onClick={() => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key !== 'name' }))}>
+        {label}{sort.key === key && <span className="text-[9px]">{sort.desc ? '▼' : '▲'}</span>}
+      </button>
+    </span>
+  );
 
   return (
-    <div className="scroll h-full px-7 pb-32">
-      {/* Hero */}
-      <div className="flex items-end gap-8 pt-2 pb-6 flex-wrap">
-        <div>
-          <div className="flex items-baseline gap-3">
-            <motion.span key={t.value} initial={{ opacity: 0.7 }} animate={{ opacity: 1 }} transition={{ duration: 0.4 }} className="hero-num leading-[0.88]" style={{ fontSize: 'clamp(64px, 8vw, 108px)' }}>
-              {t.value}
-            </motion.span>
-            <span className="num unit text-[32px] tracking-[-0.03em]">{t.unit}</span>
-          </div>
-          <div className="text-[18px] font-medium muted mt-3 flex items-center gap-3">
-            of clutter
-            {scanning && <span className="dim text-[14px] font-medium flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full" style={{ background: 'var(--accent-text)', animation: 'breathe 1.6s ease-in-out infinite' }} />still looking</span>}
-          </div>
-        </div>
-        <div className="flex-1" />
+    <div className="h-full flex flex-col min-h-0">
+      <ToolbarSub>
+        {bytes(total)} · {count(list.length)} items
+        {heldBytes > 0 && <span className="ml-2">+ {bytes(heldBytes)} in use</span>}
+        {scanning && <span className="ml-2 inline-flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full" style={{ background: 'var(--accent-text)', animation: 'breathe 1.6s ease-in-out infinite' }} />looking</span>}
+      </ToolbarSub>
+      <ToolbarItems>
+        <label className="field w-[180px]">
+          <Search />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search" spellCheck={false} />
+          {query && <button aria-label="Clear" onClick={() => setQuery('')}><X size={12} className="dim" /></button>}
+        </label>
         {safe.length > 0 && (
-          <button className="btn btn-primary !h-12 !px-6 !text-[15px]" onClick={() => remove(safe.map(sel.finding))}>
-            <Sparkles size={18} strokeWidth={1.8} /> Clean all safe <span className="opacity-60">·</span> <span className="num">{bytes(safeBytes)}</span>
-          </button>
+          <Tip content={`Everything marked safe, ${count(safe.length)} items. Your tools rebuild it.`} side="bottom">
+            <button className={`btn ${hasSelection ? '' : 'btn-primary'}`} onClick={() => remove(safe.map(sel.finding))}>
+              Clean Safe <span className="num opacity-70">{bytes(safeBytes)}</span>
+            </button>
+          </Tip>
         )}
-      </div>
+      </ToolbarItems>
 
-      {/* Proportions */}
-      {total > 0 && (
-        <div className="flex h-[6px] rounded-full overflow-hidden gap-[3px] mb-8">
-          {groups.map((g) => (
-            <motion.div key={g.meta.id} layout title={g.meta.label} className="h-full rounded-[2px]" style={{ background: g.meta.color, flexGrow: g.bytes, flexBasis: 0, minWidth: 4 }} />
-          ))}
-        </div>
+      {!list.length && !scanning ? <FactoryFresh /> : (
+        <>
+          <div className="th">
+            <span className="w-[14px]" />
+            {head('name', 'Name', 'flex-1 min-w-0')}
+            <span className="w-[64px]" />
+            {head('used', 'Last used', 'w-[96px]')}
+            {head('size', 'Size', 'w-[128px] flex justify-end')}
+            <span className="w-[20px]" />
+          </div>
+          <div className="scroll flex-1 min-h-0 pb-6 zebra">
+            {!list.length && Array.from({ length: 8 }, (_, i) => <div key={i} className="tr"><div className="h-3 rounded shimmer flex-1" style={{ opacity: 1 - i * 0.1 }} /></div>)}
+            {groups.map((g) => (
+              <GroupRows key={g.meta.id} g={g} open={isOpen(g.meta.id)} onToggle={() => toggleOpen(g.meta.id)} max={max} />
+            ))}
+          </div>
+        </>
       )}
-
-      {!list.length && !scanning && <FactoryFresh />}
-
-      <motion.div layout className="grid gap-4" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))' }}>
-        <AnimatePresence initial={false}>
-          {groups.map((g) => (
-            <CategoryCard key={g.meta.id} meta={g.meta} items={g.items} total={g.bytes} open={open === g.meta.id} onToggle={() => setOpen(open === g.meta.id ? null : g.meta.id)} />
-          ))}
-        </AnimatePresence>
-      </motion.div>
     </div>
   );
 };
 
 const FactoryFresh = () => (
-  <div className="flex flex-col items-center justify-center py-24 text-center">
-    <Sparkles size={48} strokeWidth={1.4} style={{ color: 'var(--accent-text)' }} />
-    <div className="text-[30px] font-semibold tracking-[-0.03em] mt-4">Factory fresh</div>
-    <div className="muted text-[16px] mt-1">Nothing left to clean.</div>
+  <div className="h-full flex flex-col items-center justify-center text-center gap-2 pb-16">
+    <span className="w-10 h-10 rounded-full flex items-center justify-center" style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)' }}><Check size={20} strokeWidth={2.2} /></span>
+    <div className="text-[17px] font-semibold mt-1">Factory fresh</div>
   </div>
 );
 
-const CategoryCard: React.FC<{ meta: CategoryMeta; items: Finding[]; total: number; open: boolean; onToggle: () => void }> = ({ meta, items, total, open, onToggle }) => {
-  const selection = useStore((s) => s.selection);
+const GroupRows: React.FC<{ g: Group; open: boolean; onToggle: () => void; max: number }> = ({ g, open, onToggle, max }) => {
+  const picked = useStore((s) => g.items.reduce((a, f) => a + (s.selection.has(`f:${f.id}`) ? 1 : 0), 0));
   const setMany = useStore((s) => s.setMany);
-  const remove = useStore((s) => s.remove);
-  const s = splitBytes(total);
-  const regrows = items.every((f) => f.regrows);
+  const { meta, items } = g;
   const all = items.filter((f) => !f.busy && f.action.type !== 'inspect').map(sel.finding);
-  const picked = all.filter((i) => selection.has(i.key)).length;
-  const I = meta.icon;
+  const regrows = items.every((f) => f.regrows);
+  const onlyHeld = g.bytes === 0 && g.held > 0;
   return (
-    <motion.div
-      layout
-      initial={{ opacity: 0, scale: 0.92, y: 16 }}
-      animate={{ opacity: 1, scale: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.9 }}
-      transition={{ type: 'spring', stiffness: 300, damping: 30 }}
-      className="glass rounded-[26px] overflow-hidden relative"
-      style={{ gridColumn: open ? '1 / -1' : undefined, borderColor: open ? 'var(--line-2)' : undefined }}
-    >
-      <motion.div layout="position" className="relative flex items-start gap-4 p-5 cursor-pointer" onClick={onToggle}>
-        <GlassIcon icon={I} color={meta.color} size={52} />
-        <div className="flex-1 min-w-0">
-          <div className="text-[15px] font-medium muted flex items-center gap-2">
-            <span className="truncate">{meta.label}</span>
-            {regrows && <Tip content="Comes back by itself"><Repeat size={13} className="dim" /></Tip>}
-          </div>
-          <div className="flex items-baseline gap-1.5 mt-1">
-            <span className="num text-[30px] font-semibold leading-none tracking-[-0.035em]">{s.value}</span>
-            <span className="num text-[15px] unit">{s.unit}</span>
-          </div>
-          {open && <div className="muted text-[14px] mt-2">{meta.blurb}</div>}
-        </div>
-        <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          {meta.id !== 'trash' && <RoutineToggle meta={meta} />}
-          {open && (
-            <button className="btn btn-ghost btn-icon !w-8 !h-8" aria-label="Collapse" onClick={onToggle}>
-              <ChevronDown size={18} style={{ transform: 'rotate(180deg)' }} />
-            </button>
-          )}
-        </div>
-      </motion.div>
-      {!open && (
-        <div className="relative px-5 pb-5 -mt-1 flex items-center gap-2">
-          <div className="flex gap-1">
-            {[...new Map(items.map((f) => [f.icon, f])).values()].slice(0, 4).map((f) => <Icon key={f.id} iconKey={f.icon} size={24} />)}
-          </div>
-          <span className="muted text-[14px] ml-1 truncate">{items.length === 1 ? items[0].title : `${items.length} items`}</span>
-          {meta.id === 'trash' && <div className="ml-auto" onClick={(e) => e.stopPropagation()}><HoldButton className="!h-9 !px-4 !text-[13px]" onDone={() => remove(all)}><Trash2 size={15} /> Hold to empty</HoldButton></div>}
-        </div>
-      )}
+    <>
+      <div className="tr grp group" onClick={onToggle}>
+        <Checkbox checked={picked > 0 && picked === all.length} mixed={picked > 0 && picked < all.length} disabled={!all.length} onChange={(v) => setMany(all, v)} />
+        <span className="flex-1 min-w-0 flex items-center gap-2">
+          <ChevronRight size={12} className="dim shrink-0 transition-transform" style={{ transform: open ? 'rotate(90deg)' : undefined }} />
+          <Tile meta={meta} />
+          <Tip content={meta.blurb}><span className="truncate">{meta.label}</span></Tip>
+          <span className="dim font-normal text-[11px] num">{items.length}</span>
+          {regrows && <Tip content="Comes back by itself"><Repeat size={12} className="dim" /></Tip>}
+        </span>
+        <span className="w-[64px] flex justify-end" onClick={(e) => e.stopPropagation()}>{meta.id !== 'trash' && <RoutineToggle meta={meta} />}</span>
+        <span className="w-[96px]" />
+        <span className="w-[128px] text-right num" style={{ opacity: onlyHeld ? 0.45 : 1 }}>{bytes(onlyHeld ? g.held : g.bytes)}</span>
+        <span className="w-[20px]" />
+      </div>
       <AnimatePresence initial={false}>
-        {open && (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="relative">
-            <div className="flex items-center gap-3 px-5 pb-3">
-              <Checkbox checked={picked === all.length && all.length > 0} mixed={picked > 0 && picked < all.length} onChange={(v) => setMany(all, v)} />
-              <span className="muted text-[14px]">{picked ? `${picked} selected` : 'Select all'}</span>
-              <div className="flex-1" />
-              {meta.id === 'trash' ? (
-                <HoldButton onDone={() => remove(all)}><Trash2 size={16} /> Hold to empty the Trash</HoldButton>
-              ) : (
-                all.some((i) => i.safety === 'safe') && (
-                  <button className="btn" onClick={() => remove(all.filter((i) => i.safety === 'safe'))}>
-                    <Sparkles size={16} /> Clean safe ones
-                  </button>
-                )
-              )}
-            </div>
-            <div className="px-2 pb-3">
-              <AnimatePresence initial={false}>
-                {items.map((f) => <FindingRow key={f.id} f={f} />)}
-              </AnimatePresence>
-            </div>
-          </motion.div>
-        )}
+        {open && items.map((f) => <FindingRow key={f.id} f={f} max={max} />)}
       </AnimatePresence>
-    </motion.div>
+    </>
   );
 };
 
-const FindingRow: React.FC<{ f: Finding }> = ({ f }) => {
+const Tile: React.FC<{ meta: CategoryMeta }> = ({ meta }) => (
+  <span className="w-[18px] h-[18px] rounded-[5px] flex items-center justify-center shrink-0" style={{ background: tint(meta.color, 18), color: meta.color }}>
+    <meta.icon size={11} strokeWidth={2} />
+  </span>
+);
+
+const FindingRow: React.FC<{ f: Finding; max: number }> = ({ f, max }) => {
   const picked = useStore((s) => s.selection.has(`f:${f.id}`));
   const toggle = useStore((s) => s.toggle);
   const remove = useStore((s) => s.remove);
-  const item = sel.finding(f);
-  const unavailable = !!(item.busy || item.locked);
   const home = useStore((st) => st.boot?.home ?? '');
-  const s = splitBytes(f.bytes);
+  const item = sel.finding(f);
+  // In use, or only there to explain something (`inspect`, its reason in `locked`): not pickable.
+  const unavailable = !!(item.busy || item.locked);
+  const meta = CATEGORIES.find((c) => c.id === f.category);
   const row = (
     <div
       {...itemProps(item)}
-      className="group flex items-center gap-4 px-3 py-3 rounded-2xl row-hover"
-      style={{ opacity: f.busy ? 0.45 : 1, background: picked ? 'var(--accent-soft)' : undefined }}
+      className={`tr group ${picked ? 'sel' : ''} ${f.busy ? 'off' : ''}`}
       onClick={() => !unavailable && toggle(item)}
     >
-      <Checkbox checked={picked} disabled={unavailable} onChange={() => toggle(item)} />
-      <Icon iconKey={f.icon} size={40} />
-      <div className="flex-1 min-w-0">
-        <div className="flex items-baseline gap-2 min-w-0">
-          <span className="text-[15px] font-medium truncate">{f.title}</span>
-          {f.detail && <span className="muted text-[14px] truncate">{f.detail}</span>}
-        </div>
-        {/* Where it is; why it's clutter on hover. */}
-        {f.busy ? <div className="text-[13px] truncate mt-0.5" style={{ color: 'var(--warn)' }}>{f.busy}</div> : (
-          <Tip content={f.why} className="block min-w-0"><div className="dim text-[13px] truncate mt-0.5">{where(f.paths, home) || f.why}</div></Tip>
+      {item.locked && !f.busy ? <Tip content={item.locked}><Info size={14} className="dim" /></Tip> : <Checkbox checked={picked} disabled={unavailable} onChange={() => toggle(item)} />}
+      <span className="flex-1 min-w-0 flex items-center gap-2 pl-[20px]">
+        <Icon iconKey={f.icon} size={16} />
+        <span className="truncate shrink-0 max-w-[50%]">{f.title}</span>
+        {f.detail && <span className="muted truncate shrink-0 max-w-[30%] text-[12px]">{f.detail}</span>}
+        {f.busy
+          ? <span className="truncate text-[11px]" style={{ color: 'var(--warn)' }}>{f.busy}</span>
+          : <Tip content={f.why} className="min-w-0"><span className="dim truncate text-[11px]">{where(f.paths, home)}</span></Tip>}
+      </span>
+      <span className="w-[64px] flex items-center justify-end gap-1.5 dim">
+        {f.action.type === 'command' && <Tip content={<>Disko asks <b>{f.action.label}</b> to clean it</>}><Terminal size={12} /></Tip>}
+        {f.admin && <Tip content="Needs your Mac password"><Lock size={12} /></Tip>}
+        {f.action.type === 'evict' && <Tip content="Removes the local download. The cloud copy stays."><CloudDownload size={12} /></Tip>}
+        {f.action.type === 'clear-downloads' && <Tip content="Clears download history after saving a backup to the Trash."><History size={12} /></Tip>}
+        {item.trash && f.category !== 'trash' && <Tip content="Goes to the Trash, so you can put it back"><Trash2 size={12} /></Tip>}
+      </span>
+      <span className="w-[96px] muted text-[12px] truncate">{age(f.last_used)}</span>
+      <span className="w-[128px] flex items-center justify-end gap-2 num">
+        <span className="sizebar"><i style={{ width: `${Math.max(3, (f.bytes / max) * 100)}%`, background: picked ? 'var(--text)' : meta?.color ?? 'var(--muted)' }} /></span>
+        <span className="w-[62px] text-right">{bytes(f.bytes)}</span>
+      </span>
+      <span className="w-[20px] flex justify-end">
+        {f.category !== 'trash' && !unavailable && (
+          <Tip content={item.trash ? 'Move to Trash' : 'Remove'}>
+            <button className="w-[18px] h-[18px] rounded-[4px] flex items-center justify-center opacity-0 group-hover:opacity-100 row-hover" aria-label="Remove" onClick={(e) => { e.stopPropagation(); remove([item]); }}>
+              <X size={12} />
+            </button>
+          </Tip>
         )}
-      </div>
-      <div className="flex items-center gap-2.5 muted shrink-0">
-        {f.action.type === 'command' && <Tip content={<>Disko asks <b>{f.action.label}</b> to clean it</>}><Terminal size={16} /></Tip>}
-        {f.regrows && <Tip content="Comes back by itself"><Repeat size={16} /></Tip>}
-        {f.admin && <Tip content="Needs your Mac password"><Lock size={16} /></Tip>}
-        {f.action.type === 'evict' && <Tip content="Removes the local download. The cloud copy stays."><Terminal size={16} /></Tip>}
-        {f.action.type === 'clear-downloads' && <Tip content="Clears download history after saving a backup to the Trash."><Terminal size={16} /></Tip>}
-        {(item.trash && f.category !== 'trash') && <Tip content="Goes to the Trash, so you can put it back"><Trash2 size={16} /></Tip>}
-      </div>
-      <span className="muted text-[13px] w-[86px] text-right shrink-0">{age(f.last_used)}</span>
-      <div className="w-[92px] text-right shrink-0">
-        <span className="num font-semibold text-[17px]">{s.value}</span>
-        <span className="num text-[13px] unit ml-1">{s.unit}</span>
-      </div>
-      {f.category !== 'trash' && !unavailable ? (
-        <button className="btn btn-icon !w-9 !h-9 opacity-0 group-hover:opacity-100" aria-label="Remove" onClick={(e) => { e.stopPropagation(); remove([item]); }}>
-          <X size={17} />
-        </button>
-      ) : <span className="w-9" />}
+      </span>
     </div>
   );
   return (
-    <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 60, height: 0, transition: { duration: 0.25 } }}>
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, height: 0, transition: { duration: 0.18 } }}>
       {f.busy ? <Tip content={f.busy} className="block">{row}</Tip> : row}
     </motion.div>
   );
@@ -227,7 +220,7 @@ export function where(paths: string[], home: string): string {
 
 const INTERVALS = [1, 2, 7, 14, 30];
 
-/** A tiny clock: make this category a routine. Click the interval to change it. */
+/** A small clock: make this category a routine. Click the interval to change it. */
 const RoutineToggle: React.FC<{ meta: CategoryMeta }> = ({ meta }) => {
   const memory = useStore((s) => s.memory);
   const routine = memory?.routines.find((r) => r.select.categories?.length === 1 && r.select.categories[0] === meta.id && !r.select.rules?.length);
@@ -242,25 +235,19 @@ const RoutineToggle: React.FC<{ meta: CategoryMeta }> = ({ meta }) => {
     save({ ...routine, every_days: next, min_age_days: next });
   };
   return (
-    <div className="flex flex-col items-end gap-1">
-      <Tip content={on ? 'Cleaned automatically. Click to stop.' : 'Clean this automatically'}>
-        <button
-          aria-label="Routine"
-          onClick={toggle}
-          className="w-8 h-8 rounded-full flex items-center justify-center transition-all"
-          style={{ background: on ? 'var(--accent)' : 'transparent', color: on ? 'white' : 'var(--dim)', boxShadow: on ? 'inset 0 1px 0 rgba(255,255,255,.18)' : 'inset 0 0 0 1px var(--line)' }}
-        >
-          <Clock size={15} strokeWidth={1.9} />
-        </button>
-      </Tip>
+    <span className="flex items-center gap-0.5 font-normal">
       {on && (
         <Tip content="Change how often">
-          <button onClick={cycle} className="num text-[12px] font-semibold px-1.5 h-5 rounded-full row-hover whitespace-nowrap" style={{ color: 'var(--accent-text)' }}>
+          <button onClick={cycle} className="num text-[11px] px-1 h-[18px] rounded-[4px] row-hover" style={{ color: 'var(--accent-text)' }}>
             {routine!.every_days === 1 ? 'daily' : `${routine!.every_days}d`}
           </button>
         </Tip>
       )}
-    </div>
+      <Tip content={on ? 'Cleaned automatically. Click to stop.' : 'Clean this automatically'}>
+        <button aria-label="Routine" onClick={toggle} className={`w-[20px] h-[20px] rounded-[5px] flex items-center justify-center row-hover ${on ? '' : 'opacity-0 group-hover:opacity-100'}`} style={{ color: on ? 'var(--accent-text)' : 'var(--dim)' }}>
+          <Clock size={13} strokeWidth={on ? 2.2 : 1.7} />
+        </button>
+      </Tip>
+    </span>
   );
 };
-

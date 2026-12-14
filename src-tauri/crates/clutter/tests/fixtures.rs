@@ -600,3 +600,52 @@ fn check_path_needs_the_plain_form() {
     assert!(disko_clutter::clean::check_path(std::path::Path::new(&format!("{}//x", real.display()))).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn temp_leftovers_old_mine_and_unused() {
+    let fx = Fx::new("temp");
+    let tmp = fx.sys.join("private/tmp");
+    let user = fx.sys.join("private/var/folders/T");
+    let put = |p: &Path, bytes: usize| {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, vec![3u8; bytes]).unwrap();
+    };
+    // An agent's leftover folder, untouched since 2023: Safe.
+    put(&tmp.join("claude-501/run/out.bin"), 25 * MB);
+    old(&tmp.join("claude-501/run/out.bin"));
+    old(&tmp.join("claude-501/run"));
+    old(&tmp.join("claude-501"));
+    // Fresh: still in use by someone; never offered.
+    put(&tmp.join("fresh/x.bin"), 25 * MB);
+    // Sockets and system names: never offered, whatever their age.
+    put(&tmp.join("agent.sock"), 2 * MB);
+    old(&tmp.join("agent.sock"));
+    put(&tmp.join("com.apple.launchd.x/y"), 2 * MB);
+    old(&tmp.join("com.apple.launchd.x/y"));
+    old(&tmp.join("com.apple.launchd.x"));
+    // Small old files in $TMPDIR are grouped.
+    for i in 0..3 {
+        let p = user.join(format!("tmp{i}.dat"));
+        put(&p, MB);
+        old(&p);
+    }
+    // A folder a running process works in is offered but marked in use.
+    put(&tmp.join("build-cache/a.bin"), 25 * MB);
+    old(&tmp.join("build-cache/a.bin"));
+    old(&tmp.join("build-cache"));
+    let procs = vec![Proc { pid: 42, exe: "/usr/bin/make".into(), name: "make".into(), app: None, cwd: Some(tmp.join("build-cache")) }];
+    let c = fx.clutter(procs, vec![], vec![]);
+    let found = probes::system::temp(&c);
+    let item = |name: &str| found.iter().find(|f| f.paths.iter().any(|p| p.ends_with(name)));
+    let claude = item("claude-501").expect("old agent folder");
+    assert_eq!(claude.category, Category::Temp);
+    assert_eq!(claude.safety, Safety::Safe);
+    assert!(claude.title.starts_with("Claude Code"));
+    assert!(claude.busy.is_none());
+    assert!(item("fresh").is_none());
+    assert!(item("agent.sock").is_none());
+    assert!(item("com.apple.launchd.x").is_none());
+    assert!(item("build-cache").expect("busy folder").busy.is_some());
+    let small = found.iter().find(|f| f.rule == "temp.small").expect("small group");
+    assert_eq!(small.paths.len(), 3);
+}

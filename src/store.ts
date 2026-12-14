@@ -2,17 +2,20 @@ import { create } from 'zustand';
 import { api, on } from './lib/api';
 import { bytes as fmt } from './lib/format';
 import type {
-  AgentTool, AppInfo, BootInfo, Category, CleanResult, Finding, McpClient, Memory, Safety, ScanProgress, Trashed, TreeNode, VolumeInfo,
+  AgentProject, AgentSession, AgentTool, AppInfo, BootInfo, Category, CleanResult, CloudPlace, Finding, Game, LargeFile, McpClient, Memory, Safety, ScanProgress, Trashed, TreeNode, VolumeInfo,
 } from './lib/types';
 
-export type Section = 'space' | 'clutter' | 'apps' | 'agents' | 'memory' | 'settings';
+export type Section = 'space' | 'clutter' | 'large' | 'apps' | 'cloud' | 'agents' | 'memory' | 'settings';
 export type SpaceView = 'sunburst' | 'bubbles' | 'blocks' | 'list';
 export type Theme = 'system' | 'dark' | 'light';
 
 /** Anything the user can select anywhere in the app. */
 export interface SelItem {
   key: string;
-  kind: 'finding' | 'path' | 'app';
+  kind: 'finding' | 'path' | 'app' | 'session';
+  /** Sessions: the agent tool ("codex", "claude-code" …) and what its database holds. */
+  tool?: string;
+  dbBytes?: number;
   id?: string;
   paths: string[];
   bytes: number;
@@ -58,6 +61,12 @@ interface State {
   sessions: AgentTool[] | null;
   memory: Memory | null;
   mcp: McpClient[] | null;
+  /** Your biggest files (Large Files), cloud places (Cloud), Steam games and CrossOver bottles (Apps). */
+  large: LargeFile[] | null;
+  cloud: CloudPlace[] | null;
+  games: Game[] | null;
+  /** Cloud paths being offloaded right now. */
+  offloading: Set<string>;
   /** Paths removed in this session that the tree may still show: path → bytes. Applied to every tree. */
   gone: Map<string, number>;
   /** Bumped when the disk tree changed (removals, undo, FSEvents): refetch now. */
@@ -104,6 +113,11 @@ interface State {
   openMenu: (m: MenuState) => void;
   closeMenu: () => void;
   keep: (items: SelItem[]) => Promise<void>;
+  refreshLarge: () => Promise<void>;
+  refreshCloud: () => Promise<void>;
+  refreshGames: () => Promise<void>;
+  /** Keep these only in the cloud (iCloud Drive, Google Drive …): frees the local copies. */
+  offload: (paths: string[]) => Promise<void>;
 }
 
 const readTheme = (): Theme => {
@@ -124,8 +138,15 @@ let toastId = 0;
 /** Finding ids being removed right now; upserts for them are ignored until the clean returns. */
 const pending = new Set<string>();
 let refreshTimer = 0;
+let bigTimer = 0;
+const touchesCloud = (paths: string[], home: string) =>
+  paths.some((p) => p.startsWith(`${home}/Library/Mobile Documents`) || p.startsWith(`${home}/Library/CloudStorage`) || p.startsWith(`${home}/Pictures`));
 let staleApps = false;
 let staleSessions = false;
+let staleLarge = false;
+/** Sessions removed in this run of the app (by selection key), hidden until the next refresh shows them gone. */
+const removedSessions = new Set<string>();
+let staleCloud = false;
 /** Where coding agents keep their sessions (relative to home). */
 const AGENT_DIRS = ['.claude', '.codex', '.t3', '.cursor', 'Library/Application Support/T3 Code'];
 
@@ -138,6 +159,10 @@ export const useStore = create<State>((set, get) => ({
   sessions: null,
   memory: null,
   mcp: null,
+  large: null,
+  cloud: null,
+  games: null,
+  offloading: new Set(),
   gone: new Map(),
   treeVersion: 0,
   scanTick: 0,
@@ -145,7 +170,7 @@ export const useStore = create<State>((set, get) => ({
   spaceTree: null,
   spaceView: readView(),
   hover: null,
-  section: 'space',
+  section: 'clutter',
   selection: new Map(),
   toasts: [],
   theme: readTheme(),
@@ -180,6 +205,17 @@ export const useStore = create<State>((set, get) => ({
       })),
       on('tree:changed', ({ paths }) => {
         set((s) => ({ treeVersion: s.treeVersion + 1 }));
+        // Large files come from the tree: any change can matter. Cloud only when its folders change.
+        if (get().large) staleLarge = true;
+        if (get().cloud && touchesCloud(paths, get().boot?.home ?? '')) staleCloud = true;
+        if ((staleLarge && get().section === 'large') || (staleCloud && get().section === 'cloud')) {
+          clearTimeout(bigTimer);
+          bigTimer = window.setTimeout(() => {
+            const sec = get().section;
+            if (staleLarge && sec === 'large') { staleLarge = false; get().refreshLarge(); }
+            if (staleCloud && sec === 'cloud') { staleCloud = false; get().refreshCloud(); }
+          }, 2500);
+        }
         // Apps and sessions are expensive to measure: refresh only when their folders changed,
         // and only while they're on screen (otherwise on the next visit).
         const home = get().boot?.home ?? '';
@@ -210,6 +246,9 @@ export const useStore = create<State>((set, get) => ({
     set({ section });
     if (section === 'apps' && (!get().apps || staleApps)) { staleApps = false; get().refreshApps(); }
     if (section === 'agents' && (!get().sessions || staleSessions)) { staleSessions = false; get().refreshSessions(); }
+    if (section === 'apps' && !get().games) get().refreshGames();
+    if (section === 'large' && (!get().large || staleLarge)) { staleLarge = false; get().refreshLarge(); }
+    if (section === 'cloud' && (!get().cloud || staleCloud)) { staleCloud = false; get().refreshCloud(); }
     if (section === 'memory') {
       get().refreshMemory();
       api.mcpStatus().then((mcp) => set({ mcp })).catch(() => {});
@@ -260,8 +299,10 @@ export const useStore = create<State>((set, get) => ({
     for (const f of Object.values(findings)) {
       if (f.paths.length && f.paths.every((p) => [...gone.keys()].some((g) => p === g || p.startsWith(g + '/')))) delete findings[f.id];
     }
+    const sessionKeys = new Set(todo.filter((i) => i.kind === 'session').map((i) => i.key));
     const appPaths = todo.filter((i) => i.kind === 'app').map((i) => i.paths[0]);
     const apps = s.apps?.filter((a) => !appPaths.includes(a.path)) ?? null;
+    if (sessionKeys.size) for (const k of sessionKeys) removedSessions.add(k);
     const sessions = s.sessions ? pruneSessions(s.sessions, gone) : null;
     const volume = s.volume && deleted ? { ...s.volume, used: s.volume.used - deleted, free: s.volume.free + deleted } : s.volume;
     set({ gone, findings, selection: sel, apps, sessions, volume, busyRemoving: true });
@@ -273,6 +314,8 @@ export const useStore = create<State>((set, get) => ({
     try {
       if (ids.length || paths.length) results.push(await api.clean(ids, paths));
       if (appPaths.length) results.push(await api.uninstall(appPaths));
+      const ses = todo.filter((i) => i.kind === 'session');
+      if (ses.length) results.push(await api.deleteSessions(ses.map((i) => ({ tool: i.tool ?? '', id: i.id ?? '', paths: i.paths, db_bytes: i.dbBytes ?? 0 }))));
     } catch (e) {
       get().toast({ kind: 'error', title: 'Couldn’t remove that', sub: String(e) });
     }
@@ -281,6 +324,9 @@ export const useStore = create<State>((set, get) => ({
 
     // 3. Bring back what didn't go, then report.
     const notGone = [...r.failed, ...r.skipped].map((f) => f.path);
+    // A session the tool refused (running, failed) comes back.
+    for (const it of todo) if (it.kind === 'session' && notGone.includes(it.id ?? '')) removedSessions.delete(it.key);
+    if (todo.some((i) => i.kind === 'session')) window.setTimeout(() => get().refreshSessions(), 1200);
     if (notGone.length || !results.length) {
       const g = new Map(get().gone);
       for (const it of todo) for (const p of it.paths) if (!results.length || notGone.includes(p)) g.delete(p);
@@ -356,6 +402,33 @@ export const useStore = create<State>((set, get) => ({
   openMenu: (menu) => set({ menu }),
   closeMenu: () => { if (get().menu) set({ menu: null }); },
 
+  refreshLarge: async () => { try { set({ large: await api.largeFiles(50_000_000, 600) }); } catch { /* keep last */ } },
+  refreshCloud: async () => { try { set({ cloud: await api.cloudPlaces() }); } catch { /* keep last */ } },
+  refreshGames: async () => { try { set({ games: await api.games() }); } catch { /* keep last */ } },
+
+  offload: async (paths) => {
+    const todo = paths.filter((p) => !get().offloading.has(p));
+    if (!todo.length) return;
+    set((s) => ({ offloading: new Set([...s.offloading, ...todo]) }));
+    try {
+      const r = await api.offload(todo);
+      const stayed = r.failed.length;
+      if (r.freed > 0) get().toast({ kind: 'freed', title: `${fmt(r.freed)} freed`, sub: 'Still in the cloud. It downloads again when you open it.' });
+      else if (!stayed) get().toast({ kind: 'info', title: 'Already only in the cloud' });
+      if (stayed) get().toast({ kind: 'info', title: `${stayed} ${stayed === 1 ? 'file' : 'files'} stayed`, sub: r.failed[0]?.error });
+    } catch (e) {
+      get().toast({ kind: 'error', title: 'Couldn’t offload that', sub: String(e) });
+    }
+    set((s) => {
+      const o = new Set(s.offloading);
+      todo.forEach((p) => o.delete(p));
+      return { offloading: o };
+    });
+    get().refreshCloud();
+    if (get().large) get().refreshLarge();
+    get().refreshBoot();
+  },
+
   // "Always keep": Disko never suggests or removes these again. Findings they cover vanish now.
   keep: async (items) => {
     const paths = [...new Set(items.flatMap((i) => i.paths))];
@@ -394,7 +467,7 @@ function lookupBytes(tree: TreeNode | null, path: string): number | null {
   return null;
 }
 
-const isGone = (gone: Map<string, number>, p: string) => {
+export const isGone = (gone: Map<string, number>, p: string) => {
   for (const g of gone.keys()) if (p === g || p.startsWith(g + '/')) return true;
   return false;
 };
@@ -417,10 +490,10 @@ export function applyGone(tree: TreeNode, gone: Map<string, number>): TreeNode {
 }
 
 function pruneSessions(tools: AgentTool[], gone: Map<string, number>): AgentTool[] {
-  if (!gone.size) return tools;
+  if (!gone.size && !removedSessions.size) return tools;
   return tools.map((t) => {
     const projects = t.projects.map((p) => {
-      const sessions = p.sessions.filter((s) => !s.paths.every((x) => isGone(gone, x)));
+      const sessions = p.sessions.filter((s) => !removedSessions.has(`s:${t.tool}:${s.id}`) && !(s.paths.length && s.paths.every((x) => isGone(gone, x))));
       const bytes = p.bytes - p.sessions.filter((s) => !sessions.includes(s)).reduce((a, s) => a + s.bytes, 0);
       return { ...p, sessions, bytes };
     }).filter((p) => p.sessions.length > 0);
@@ -429,6 +502,13 @@ function pruneSessions(tools: AgentTool[], gone: Map<string, number>): AgentTool
 }
 
 /** Selection helpers so every section builds items the same way. */
+/** Clutter Disko can remove right now: what's in use or refused (`busy`) isn't counted. */
+export const removableBytes = (findings: Record<string, Finding>): number => {
+  let n = 0;
+  for (const id in findings) if (!findings[id].busy) n += findings[id].bytes;
+  return n;
+};
+
 export const sel = {
   finding: (f: Finding): SelItem => ({
     key: `f:${f.id}`, kind: 'finding', id: f.id, paths: f.paths, bytes: f.bytes, title: f.title, icon: f.icon,
@@ -445,6 +525,19 @@ export const sel = {
   app: (a: AppInfo): SelItem => ({
     key: `a:${a.path}`, kind: 'app', paths: [a.path, ...a.data_paths], bytes: a.app_bytes + a.data_bytes, title: a.name,
     icon: a.icon, safety: 'review', trash: true, busy: a.running ? `${a.name} is open` : undefined,
+  }),
+  file: (f: LargeFile): SelItem => ({
+    key: `p:${f.path}`, kind: 'path', paths: [f.path], bytes: f.bytes, title: f.name, safety: 'review', trash: true,
+    locked: f.protected ? 'Protected' : undefined,
+  }),
+  game: (g: Game): SelItem => ({
+    key: `p:${g.path}`, kind: 'path', paths: [g.path], bytes: g.bytes, title: g.name, icon: g.icon, safety: 'review', trash: true,
+    busy: g.running ? `${g.name} is running` : g.uninstall_url ? `Uninstall it in ${g.launcher_name}` : undefined,
+  }),
+  session: (t: AgentTool, p: AgentProject, s: AgentSession): SelItem => ({
+    key: `s:${t.tool}:${s.id}`, kind: 'session', tool: t.tool, id: s.id, paths: s.paths, bytes: s.bytes, dbBytes: s.db_bytes ?? 0,
+    title: s.title ?? (s.kind === 'session' ? p.name : s.id.slice(s.id.lastIndexOf('/') + 1)), icon: t.icon, category: 'agent-data', safety: 'review',
+    trash: !s.native, permanent: !!s.native, busy: s.busy,
   }),
   paths: (key: string, title: string, paths: string[], bytes: number, icon?: string): SelItem => ({
     key, kind: 'path', paths, bytes, title, icon, category: 'agent-data', safety: 'review', trash: true,

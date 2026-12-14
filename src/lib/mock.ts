@@ -3,7 +3,7 @@
 // arrive over time, removals that shrink the tree at once, Trash + Undo, apps, agent sessions,
 // memory and MCP clients. Nothing here touches the real disk.
 import type {
-  AgentProject, AgentSession, AgentTool, AppInfo, AppStorage, BootInfo, Category, CleanResult, Events, Finding,
+  AgentProject, AgentSession, AgentTool, AppInfo, AppStorage, BootInfo, Category, CleanResult, CloudPlace, Events, Finding, Game, LargeFile,
   HiddenSpace, McpClient, Memory, MemoryOp, ScanProgress, Trashed, TreeNode, VolumeInfo,
 } from './types';
 
@@ -604,7 +604,7 @@ function sessions(): AgentTool[] {
   const projDir = byPath.get(H('.claude/projects'));
   if (projDir) {
     const projects: AgentProject[] = projDir.children.map((p) => {
-      const ss: AgentSession[] = p.children.map((f, i) => ({ id: f.name.replace('.jsonl', ''), title: TITLES[(i * 7 + p.name.length) % TITLES.length], bytes: f.own, started: f.mtime - 3600 * 5, last_used: f.mtime, paths: [f.path] }));
+      const ss: AgentSession[] = p.children.map((f, i) => ({ id: f.name.replace('.jsonl', ''), title: TITLES[(i * 7 + p.name.length) % TITLES.length], bytes: f.own, started: f.mtime - 3600 * 5, last_used: f.mtime, paths: [f.path], kind: 'session', busy: i === 0 && p.name.endsWith('Disko') ? 'Running now' : undefined }));
       return { name: p.name.split('-').filter(Boolean).pop() === 'alex' ? 'Home folder' : p.name.split('-').pop()!, path: p.name.replace(/-/g, '/'), bytes: sizeOf(p, Infinity), last_used: newestOf(p), sessions: ss.sort((a, b) => (b.last_used ?? 0) - (a.last_used ?? 0)) };
     }).filter((p) => p.bytes > 0);
     tools.push({ tool: 'claude-code', name: 'Claude Code', icon: 'claude', bytes: projects.reduce((s, p) => s + p.bytes, 0), projects });
@@ -613,9 +613,10 @@ function sessions(): AgentTool[] {
   if (t3) {
     const projects: AgentProject[] = t3.children.map((p) => ({
       name: p.name, path: H(`Documents/Development/${p.name}`), bytes: sizeOf(p, Infinity), last_used: newestOf(p),
-      sessions: p.children.map((w, i) => ({ id: w.name, title: TITLES[(i * 5 + p.name.length * 3) % TITLES.length], bytes: sizeOf(w, Infinity), started: newestOf(w) - DAY, last_used: newestOf(w), paths: [w.path] })),
+      sessions: p.children.map((w, i) => ({ id: w.name, title: TITLES[(i * 5 + p.name.length * 3) % TITLES.length], bytes: sizeOf(w, Infinity), started: newestOf(w) - DAY, last_used: newestOf(w), paths: [w.path], kind: 'worktree', warning: i % 3 === 1 ? '2 commits not pushed' : undefined, left_behind: i % 4 === 3 ? 'No T3 thread uses it' : undefined })),
     })).filter((p) => p.bytes > 0);
-    tools.push({ tool: 't3code', name: 'T3 Code', icon: 't3', bytes: projects.reduce((s, p) => s + p.bytes, 0), projects });
+    tools.push({ tool: 't3code', name: 'T3 Code', icon: 't3', bytes: projects.reduce((s, p) => s + p.bytes, 0) + 8.9 * GB, projects,
+      shared: [{ label: 'Chat history database', bytes: 7.9 * GB, paths: [], why: 'Every T3 thread’s messages and events. 1.9 GB of it is unused space T3 can give back: quit T3 Code, then run `t3 doctor --fix` (it rewrites the whole database and can take an hour).' }, { label: 'Old chat database (before T3 0.1.0)', bytes: 0.9 * GB, paths: [H('.t3/userdata/state.sqlite')], why: 'T3 keeps it only to roll back to a version before 0.1.0. In the Trash you can still put it back.' }] });
   }
   const cx = byPath.get(H('.codex/sessions/2026'));
   const cw = byPath.get(H('.codex/worktrees'));
@@ -623,13 +624,14 @@ function sessions(): AgentTool[] {
     const projects: AgentProject[] = [];
     if (cw) for (const w of cw.children) {
       const proj = w.children[0];
-      if (proj) projects.push({ name: proj.name, path: H(`Documents/Development/${proj.name}`), bytes: sizeOf(w, Infinity), last_used: newestOf(w), sessions: [{ id: w.name, title: TITLES[w.name.charCodeAt(0) % TITLES.length], bytes: sizeOf(w, Infinity), started: newestOf(w) - DAY, last_used: newestOf(w), paths: [w.path] }] });
+      if (proj) projects.push({ name: proj.name, path: H(`Documents/Development/${proj.name}`), bytes: sizeOf(w, Infinity), last_used: newestOf(w), sessions: [{ id: w.name, title: TITLES[w.name.charCodeAt(0) % TITLES.length], bytes: sizeOf(w, Infinity), started: newestOf(w) - DAY, last_used: newestOf(w), paths: [w.path], kind: 'worktree' }] });
     }
     if (cx) {
       const files = cx.children.flatMap((m) => m.children);
-      projects.push({ name: 'Conversations', bytes: sizeOf(cx, Infinity), last_used: newestOf(cx), sessions: files.map((f, i) => ({ id: f.name, title: TITLES[(i * 3) % TITLES.length], bytes: f.own, started: f.mtime - 7200, last_used: f.mtime, paths: [f.path] })) });
+      projects.push({ name: 'Conversations', bytes: sizeOf(cx, Infinity), last_used: newestOf(cx), sessions: files.map((f, i) => ({ id: `01a26b67-d224-74f3-bba1-2e2e513f${String(1000 + i).slice(-4)}`, title: TITLES[(i * 3) % TITLES.length], bytes: f.own + 40e6, db_bytes: 40e6, started: f.mtime - 7200, last_used: f.mtime, paths: [f.path], kind: 'session', native: 'Deleted in Codex', left_behind: i % 5 === 2 ? 'Its transcript is already gone; Codex still keeps its history' : undefined })) });
     }
-    tools.push({ tool: 'codex', name: 'Codex', icon: 'codex', bytes: projects.reduce((s, p) => s + p.bytes, 0), projects: projects.filter((p) => p.bytes > 0) });
+    tools.push({ tool: 'codex', name: 'Codex', icon: 'codex', bytes: projects.reduce((s, p) => s + p.bytes, 0) + 1.2 * GB, projects: projects.filter((p) => p.bytes > 0),
+      shared: [{ label: 'Thread history', bytes: 0.8 * GB, paths: [], why: 'Every Codex thread’s turns and items, shared by all threads. Deleting a thread (here or in Codex) shrinks it; archiving doesn’t.' }, { label: 'Packages', bytes: 0.4 * GB, paths: [], why: 'Runtimes Codex installed for its tools.' }] });
   }
   return tools.sort((a, b) => b.bytes - a.bytes);
 }
@@ -695,6 +697,53 @@ function mockIcon(key: string): string | null {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+// ---------- large files, cloud, games ----------
+let cli: string | null = null;
+let menubar = { stay_running: false };
+function mockLarge(): LargeFile[] {
+  const day = 86400;
+  const f = (rel: string, gb: number, kind: LargeFile['kind'], ageDays: number, cloud = false): LargeFile => ({
+    path: `${HOME}/${rel}`, name: rel.slice(rel.lastIndexOf('/') + 1), bytes: Math.round(gb * GB), kind, cloud, protected: false,
+    modified: NOW - ageDays * day, opened: ageDays > 30 ? NOW - (ageDays - 20) * day : undefined,
+  });
+  return [
+    f('Movies/Iceland 2024 - full cut.mov', 38.2, 'video', 410),
+    f('Downloads/Xcode_27_beta.xip', 11.4, 'installer', 95),
+    f('VMs/ubuntu-arm.qcow2', 9.8, 'disk-image', 220),
+    f('.ollama/models/blobs/sha256-llama3-70b', 8.1, 'model', 60),
+    f('Library/Mobile Documents/com~apple~CloudDocs/Footage/drone-raw.mp4', 6.3, 'video', 300, true),
+    f('Downloads/macOS Tahoe.dmg', 5.2, 'disk-image', 180),
+    f('Music/Sessions/live-set-master.wav', 2.9, 'audio', 30),
+    f('Documents/Archive/photos-2019.zip', 2.4, 'archive', 900),
+    f('Desktop/screen recording 3.mov', 1.7, 'video', 12),
+    f('Documents/Design/brand-book.psd', 0.9, 'image', 140),
+    f('Downloads/Figma-agent.pkg', 0.31, 'installer', 40),
+    f('Documents/taxes-2025.pdf', 0.12, 'document', 200),
+  ];
+}
+const cloudState: CloudPlace[] = [
+  { id: 'icloud-drive', provider: 'icloud', title: 'iCloud Drive', path: `${HOME}/Library/Mobile Documents`, local_bytes: 24.6 * GB, cloud_bytes: 61 * GB, local_files: 18_400, can_offload: true, items: [
+    { path: `${HOME}/Library/Mobile Documents/com~apple~CloudDocs/Footage`, name: 'Footage', is_dir: true, local_bytes: 14.2 * GB, local_files: 212, modified: NOW - 300 * 86400 },
+    { path: `${HOME}/Library/Mobile Documents/com~apple~CloudDocs/Desktop`, name: 'Desktop', is_dir: true, local_bytes: 6.1 * GB, local_files: 9_100, modified: NOW - 2 * 86400 },
+    { path: `${HOME}/Library/Mobile Documents/com~apple~CloudDocs/Documents/Thesis`, name: 'Thesis', is_dir: true, local_bytes: 3.4 * GB, local_files: 8_800, modified: NOW - 40 * 86400 },
+    { path: `${HOME}/Library/Mobile Documents/com~apple~CloudDocs/old-backup.zip`, name: 'old-backup.zip', is_dir: false, local_bytes: 0.9 * GB, local_files: 1, modified: NOW - 700 * 86400 },
+  ] },
+  { id: 'cloudstorage:GoogleDrive-alex@gmail.com', provider: 'google-drive', title: 'Google Drive', account: 'alex@gmail.com', path: `${HOME}/Library/CloudStorage/GoogleDrive-alex@gmail.com`, local_bytes: 11.8 * GB, cloud_bytes: 140 * GB, local_files: 3_200, can_offload: true, items: [
+    { path: `${HOME}/Library/CloudStorage/GoogleDrive-alex@gmail.com/My Drive/Client work`, name: 'Client work', is_dir: true, local_bytes: 8.6 * GB, local_files: 2_100, modified: NOW - 9 * 86400 },
+    { path: `${HOME}/Library/CloudStorage/GoogleDrive-alex@gmail.com/My Drive/Recordings`, name: 'Recordings', is_dir: true, local_bytes: 3.2 * GB, local_files: 44, modified: NOW - 120 * 86400 },
+  ] },
+  { id: 'icloud-photos', provider: 'photos', title: 'iCloud Photos', path: `${HOME}/Pictures/Photos Library.photoslibrary`, local_bytes: 72 * GB, cloud_bytes: 0, local_files: 31_000, can_offload: false, originals_bytes: 64 * GB,
+    note: 'Only Photos can offload its originals: in Photos › Settings › iCloud, choose Optimize Mac Storage. Photos then keeps full-size originals in iCloud and smaller versions here.', items: [] },
+];
+function mockCloud(): CloudPlace[] { return cloudState; }
+function mockGames(): Game[] {
+  return [
+    { id: 'steam:1091500', launcher: 'steam', launcher_name: 'Steam', name: 'Cyberpunk 2077', path: `${HOME}/Library/Application Support/Steam/steamapps/common/Cyberpunk 2077`, bytes: 71 * GB, last_used: NOW - 200 * 86400, icon: 'app:/Applications/Steam.app', uninstall_url: 'steam://uninstall/1091500', running: false },
+    { id: 'steam:620', launcher: 'steam', launcher_name: 'Steam', name: 'Portal 2', path: `${HOME}/Library/Application Support/Steam/steamapps/common/Portal 2`, bytes: 12 * GB, last_used: NOW - 30 * 86400, icon: 'app:/Applications/Steam.app', uninstall_url: 'steam://uninstall/620', running: false },
+    { id: 'crossover:Office', launcher: 'crossover', launcher_name: 'CrossOver', name: 'Office', path: `${HOME}/Library/Application Support/CrossOver/Bottles/Office`, bytes: 4.1 * GB, last_used: NOW - 400 * 86400, icon: 'app:/Applications/CrossOver.app', running: false },
+  ];
+}
+
 // ---------- invoke ----------
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let booted = false;
@@ -744,6 +793,29 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
     case 'icon': return r(mockIcon(String(args.key)));
     case 'mcp_status': return r(mcp);
     case 'mcp_install': mcp = mcp.map((c) => (c.id === args.client ? { ...c, connected: true } : c)); return r(mcp);
+    case 'large_files': return r(mockLarge().filter((f) => f.bytes >= (args.minBytes ?? 100_000_000)));
+    case 'cloud_places': return r(mockCloud());
+    case 'offload': {
+      const paths: string[] = args.paths ?? [];
+      let freed = 0;
+      for (const pl of cloudState) for (const it of pl.items) if (paths.some((p) => it.path === p || it.path.startsWith(p + '/'))) { freed += it.local_bytes; pl.local_bytes -= it.local_bytes; pl.cloud_bytes += it.local_bytes; it.local_bytes = 0; }
+      for (const pl of cloudState) pl.items = pl.items.filter((i) => i.local_bytes > 0);
+      return r({ freed, removed: paths, trashed: [], failed: [], skipped: [] });
+    }
+    case 'games': return r(mockGames());
+    case 'launcher_uninstall': console.info('[mock] steam uninstall', args.id); return r(null);
+    case 'open_photos': case 'show_main': return r(null);
+    case 'install_cli': cli = '/opt/homebrew/bin/disko'; return r(cli);
+    case 'cli_installed': return r(cli);
+    case 'menubar_settings': return r(menubar);
+    case 'set_menubar_settings': menubar = args.settings; return r(null);
+    case 'delete_sessions': {
+      const ss: { tool: string; id: string; paths: string[]; db_bytes: number }[] = args.sessions ?? [];
+      const res = clean([], ss.flatMap((x) => x.paths).filter((p) => byPath.has(p)));
+      return r({ ...res, freed: res.freed + ss.reduce((a, x) => a + (x.tool === 'codex' ? x.db_bytes : 0), 0), removed: ss.map((x) => x.id) });
+    }
+    case 't3_doctor_fix': console.info('[mock] t3 doctor --fix in Terminal'); return r(null);
+    case 'clean_safe': return r(clean([...emitted.values()].filter((f) => f.safety === 'safe' && !f.busy).map((f) => f.id), []));
     default: throw new Error(`mock: unknown command ${cmd}`);
   }
 }

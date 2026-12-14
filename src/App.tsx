@@ -1,25 +1,18 @@
 import React, { useEffect } from 'react';
-import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
-import { useStore } from './store';
-import { Rail } from './components/shell/Rail';
-import { TopBar } from './components/shell/TopBar';
-import { SelectionBar } from './components/shell/SelectionBar';
+import { MotionConfig } from 'framer-motion';
+import { useStore, type Section } from './store';
+import { Sidebar } from './components/shell/Sidebar';
+import { Toolbar, ToolbarProvider } from './components/shell/Toolbar';
+import { StatusBar } from './components/shell/StatusBar';
 import { Toasts } from './components/shell/Toasts';
 import { UpdatePrompt } from './components/shell/UpdatePrompt';
 import { DropDock } from './components/shell/DropDock';
 import { ContextMenu } from './components/shell/ContextMenu';
+import { NAV, navItem } from './components/shell/nav';
 import { api } from './lib/api';
-import { Space } from './sections/space/Space';
-import { Clutter } from './sections/Clutter';
-import { Apps } from './sections/Apps';
-import { Agents } from './sections/Agents';
-import { Memory } from './sections/Memory';
-import { Settings } from './sections/Settings';
-
-const SECTIONS = { space: Space, clutter: Clutter, apps: Apps, agents: Agents, memory: Memory, settings: Settings };
 
 export const App: React.FC = () => {
-  const section = useStore((s) => s.section);
+  const section = useStore((s) => s.section) as string;
   const init = useStore((s) => s.init);
   useEffect(() => { init(); }, [init]);
   useEffect(() => {
@@ -32,36 +25,40 @@ export const App: React.FC = () => {
         e.preventDefault();
         api.quicklook(st.hover);
       }
-      if (e.metaKey && /^[1-5]$/.test(e.key)) {
+      // ⌘1…⌘9 follow the sidebar; ⌘, opens Settings.
+      if (e.metaKey && /^[1-9]$/.test(e.key) && NAV[Number(e.key) - 1]) {
         e.preventDefault();
-        useStore.getState().go((['space', 'clutter', 'apps', 'agents', 'memory'] as const)[Number(e.key) - 1]);
+        st.go(NAV[Number(e.key) - 1].id as Section);
       }
+      if (e.metaKey && e.key === ',') { e.preventDefault(); st.go('settings'); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const Current = SECTIONS[section];
+  useEffect(() => {
+    const it = navItem(section);
+    document.title = it ? `${it.title ?? it.label} – Disko` : 'Disko';
+  }, [section]);
+  const current = navItem(section) ?? NAV[0];
+  const Current = current.component!;
   return (
     <MotionConfig reducedMotion="user">
-      <div className="app-bg h-full w-full flex">
-        <Rail />
-        <main className="flex-1 min-w-0 flex flex-col">
-          <TopBar />
-          <div className="flex-1 min-h-0 relative">
-            {/* Crossfade: the next section starts right away instead of waiting for the old one to leave. */}
-            <AnimatePresence initial={false}>
-              <motion.div key={section} className="absolute inset-0" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, pointerEvents: 'none', transition: { duration: 0.1 } }} transition={{ duration: 0.16 }}>
-                <Current />
-              </motion.div>
-            </AnimatePresence>
-          </div>
-        </main>
-        <SelectionBar />
-        <DropDock />
-        <ContextMenu />
-        <Toasts />
-        <UpdatePrompt />
-      </div>
+      <ToolbarProvider>
+        <div className="app-bg h-full w-full flex">
+          <Sidebar />
+          <main className="content-bg flex-1 min-w-0 flex flex-col relative">
+            <Toolbar title={current.title ?? current.label} />
+            <div key={section} className="flex-1 min-h-0 relative">
+              <Current />
+            </div>
+            <StatusBar />
+            <DropDock />
+            <Toasts />
+          </main>
+          <ContextMenu />
+          <UpdatePrompt />
+        </div>
+      </ToolbarProvider>
     </MotionConfig>
   );
 };

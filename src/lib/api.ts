@@ -1,7 +1,7 @@
 // The only place the UI talks to the app. In a plain browser (no Tauri) everything is served by
 // `mock.ts`, a fake Mac, so `bun run dev` shows the whole app.
 import type {
-  AgentTool, AppInfo, AppStorage, BootInfo, CleanFailure, CleanResult, Events, Finding, McpClient, Memory,
+  AgentTool, AppInfo, CloudPlace, Game, LargeFile, MenubarSettings, AppStorage, BootInfo, CleanFailure, CleanResult, Events, Finding, McpClient, Memory,
   MemoryOp, Trashed, TreeNode,
 } from './types';
 
@@ -49,6 +49,26 @@ export const api = {
   icon: (key: string, size: number) => call<string | null>('icon', { key, size }),
   mcpStatus: () => call<McpClient[]>('mcp_status'),
   mcpInstall: (client: string) => call<McpClient[]>('mcp_install', { client }),
+  largeFiles: (minBytes = 100_000_000, limit = 400) => call<LargeFile[]>('large_files', { minBytes, limit }),
+  cloudPlaces: () => call<CloudPlace[]>('cloud_places'),
+  /** Keep files only in the cloud: frees the local copy, deletes nothing. */
+  offload: (paths: string[]) => call<CleanResult>('offload', { paths }),
+  games: () => call<Game[]>('games'),
+  /** Steam: opens Steam's own uninstall dialog for the game. */
+  launcherUninstall: (id: string) => call<null>('launcher_uninstall', { id }),
+  openPhotos: () => call<null>('open_photos'),
+  installCli: () => call<string>('install_cli'),
+  cliInstalled: () => call<string | null>('cli_installed'),
+  menubarSettings: () => call<MenubarSettings>('menubar_settings'),
+  setMenubarSettings: (settings: MenubarSettings) => call<null>('set_menubar_settings', { settings }),
+  /** Delete agent sessions: Codex threads through `codex delete`, the rest to the Trash. */
+  deleteSessions: (sessions: { tool: string; id: string; paths: string[]; db_bytes: number }[]) => call<CleanResult>('delete_sessions', { sessions }),
+  /** Open Terminal with T3 Code's own database repair (`t3 doctor --fix`). */
+  t3DoctorFix: () => call<null>('t3_doctor_fix'),
+  /** Menu bar popover: bring up the main window. */
+  showMain: () => call<null>('show_main'),
+  /** Remove every Safe, not-busy finding (what the Clean button does). */
+  cleanSafe: () => call<CleanResult>('clean_safe'),
 };
 
 export async function on<K extends keyof Events>(event: K, cb: (payload: Events[K]) => void) {

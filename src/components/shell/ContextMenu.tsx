@@ -52,29 +52,29 @@ export const ContextMenu: React.FC = () => {
         <motion.div
           ref={ref}
           key={`${menu.x},${menu.y}`}
-          initial={{ opacity: 0, scale: 0.96 }}
-          animate={{ opacity: 1, scale: 1 }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: { duration: 0.08 } }}
           transition={{ duration: 0.12 }}
-          className="fixed z-[90] glass-strong rounded-2xl p-1.5 min-w-[220px] origin-top-left"
+          className="fixed z-[90] glass-strong rounded-[10px] p-[5px] min-w-[220px] origin-top-left"
           style={{ left: pos?.left ?? menu.x, top: pos?.top ?? menu.y, visibility: pos ? 'visible' : 'hidden' }}
           onContextMenu={(e) => e.preventDefault()}
         >
-          <div className="px-3 pt-1.5 pb-2 flex items-baseline gap-2 min-w-0">
-            <span className="text-[13px] font-semibold truncate max-w-[220px]">{many ? `${items.length} items` : items[0]?.title}</span>
-            <span className="num text-[12.5px] muted ml-auto">{bytes(items.reduce((a, i) => a + i.bytes, 0))}</span>
+          <div className="px-[9px] pt-[3px] pb-[5px] flex items-baseline gap-2 min-w-0">
+            <span className="text-[11px] font-semibold muted truncate max-w-[220px]">{many ? `${items.length} items` : items[0]?.title}</span>
+            <span className="num text-[11px] dim ml-auto">{bytes(items.reduce((a, i) => a + i.bytes, 0))}</span>
           </div>
           {!many && menu.folder && <Item icon={Orbit} label="Open in map" onClick={run(() => st().openFolder(menu.folder!))} />}
           {!many && menu.path && <Item icon={FolderOpen} label="Show in Finder" onClick={run(() => api.reveal(menu.path!))} />}
           {!many && menu.path && <Item icon={Eye} label="Quick Look" hint="Space" onClick={run(() => api.quicklook(menu.path!))} />}
-          {!many && (menu.folder || menu.path) && <div className="h-px my-1 mx-2" style={{ background: 'var(--line)' }} />}
+          {!many && (menu.folder || menu.path) && <div className="h-px my-[5px] mx-[9px]" style={{ background: 'var(--line-2)' }} />}
           {!locked && <Item icon={allPicked ? Circle : CheckCircle2} label={allPicked ? 'Deselect' : 'Select'} onClick={run(() => st().setMany(items, !allPicked))} />}
           {!locked && <Item icon={Shield} label="Always keep" onClick={run(() => st().keep(items))} />}
           <Item
             icon={Trash2}
             label={allTrash ? 'Move to Trash' : 'Remove'}
             danger
-            disabled={busy ?? (permanent ? 'Use Hold to empty in Clutter' : undefined)}
+            disabled={busy ?? (permanent ? (items.filter((i) => i.permanent).every((i) => i.kind === 'session') ? 'Select it and hold Delete in the bar below' : 'Use Hold to empty in Clutter') : undefined)}
             onClick={run(() => st().remove(items))}
           />
         </motion.div>
@@ -87,11 +87,11 @@ const Item: React.FC<{ icon: LucideIcon; label: string; onClick: () => void; dan
   <button
     disabled={!!disabled}
     onClick={onClick}
-    className="w-full flex items-center gap-3 h-9 px-3 rounded-xl text-left text-[14px] font-medium row-hover disabled:opacity-40 disabled:pointer-events-none"
-    style={{ color: danger ? 'var(--danger)' : 'var(--text)' }}
+    className="w-full flex items-center gap-2 h-[22px] px-[9px] rounded-[5px] text-left text-[13px] hover:bg-[var(--accent)] hover:text-white disabled:opacity-40 disabled:pointer-events-none"
+    style={{ color: danger ? 'var(--danger)' : undefined }}
   >
-    <I size={16} strokeWidth={1.8} className="shrink-0" />
+    <I size={14} strokeWidth={1.8} className="shrink-0 opacity-80" />
     <span className="flex-1 truncate">{label}</span>
-    {(disabled || hint) && <span className="text-[12px] muted truncate max-w-[140px]">{disabled ?? hint}</span>}
+    {(disabled || hint) && <span className="text-[12px] opacity-50 truncate max-w-[140px]">{disabled ?? hint}</span>}
   </button>
 );

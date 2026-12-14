@@ -1,5 +1,5 @@
 import {
-  Bot, Box, Container, Disc3, Ghost, Hammer, History, Hourglass, Layers, ScrollText, Smartphone, Sparkles, Trash2,
+  Bot, Box, Container, Disc3, FolderClock, Ghost, Hammer, History, Hourglass, Layers, ScrollText, Smartphone, Sparkles, Trash2,
   type LucideIcon,
 } from 'lucide-react';
 import type { Category } from './types';
@@ -31,6 +31,7 @@ export const CATEGORIES: CategoryMeta[] = [
   { id: 'containers', label: 'Containers & VMs', icon: Container, color: '#5a84b8', everyDays: 30, blurb: 'Docker and virtual machine disks.' },
   { id: 'extras', label: 'Extras', icon: Sparkles, color: '#9aa66a', everyDays: 30, blurb: 'AI models, runtimes and other optional downloads.' },
   { id: 'forgotten', label: 'Forgotten', icon: Hourglass, color: '#a57fb2', everyDays: 90, blurb: 'Big files you haven’t opened in a long time.' },
+  { id: 'temp', label: 'Temporary files', icon: FolderClock, color: '#7f9ab0', everyDays: 3, blurb: 'Leftovers in /tmp from agent sessions, builds and test runs.' },
   { id: 'trash', label: 'Trash', icon: Trash2, color: '#8a909c', everyDays: 30, blurb: 'Already thrown away. Emptying it is permanent.' },
 ];
 

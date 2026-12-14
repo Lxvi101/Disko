@@ -3,11 +3,11 @@
 //! an `emit` that forwards events to the webview.
 
 use disko_clutter::{Clutter, PatternRule};
-use disko_core::{ops, Category, CleanFailure, CleanResult, Finding, Matched, ScanProgress, Trashed, VolumeInfo, WalkMatcher};
+use disko_core::{ops, Action, Category, CleanFailure, CleanResult, Finding, Matched, Safety, ScanProgress, Trashed, TreeNode, VolumeInfo, WalkMatcher};
 use disko_engine::{Engine, EngineEvent, WatchHandle};
 use disko_memory::{LearnedMatcher, Memory, MemoryOp, Store};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 
 /// Tags at or above this come from learned/community rules; below, from the clutter crate.
 const LEARNED_BASE: u32 = 1 << 30;
+
+/// Shown on a root-owned item that only goes to the Trash: Disko can't move it there itself.
+const ADMIN_ONLY: &str = "Only an administrator can remove this, in Finder";
 
 pub type Emit = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
@@ -59,6 +62,13 @@ pub struct Hub {
     matchers: Arc<Matchers>,
     store: Mutex<Store>,
     findings: RwLock<BTreeMap<String, Finding>>,
+    /// Findings not shown because another one already covers their space
+    /// (`disko_clutter::overlap`), so no bytes are counted twice.
+    shadowed: Mutex<HashSet<String>>,
+    /// Findings a clean couldn't remove, and why (shown as `busy`, so they aren't counted or
+    /// offered again). `true`: in use, rechecked every few seconds; `false`: refused (permissions,
+    /// a failed command), until the next scan.
+    blocked: Mutex<HashMap<String, (String, bool)>>,
     /// Items of app storage pages (`app_storage`), so `clean` can remove them by id. Not clutter:
     /// never listed, never in routines.
     storage: RwLock<BTreeMap<String, Finding>>,
@@ -97,6 +107,8 @@ impl Hub {
             matchers,
             store: Mutex::new(store),
             findings: RwLock::new(BTreeMap::new()),
+            shadowed: Mutex::new(HashSet::new()),
+            blocked: Mutex::new(HashMap::new()),
             storage: RwLock::new(BTreeMap::new()),
             cleanup: Mutex::new(()),
             emit,
@@ -150,24 +162,52 @@ impl Hub {
         if list.is_empty() {
             return;
         }
-        let mut visible = Vec::new();
-        let mut hidden = Vec::new();
-        {
-            let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let keep = store.keep();
-            for f in &list {
-                if keep.finding_kept_by(f).is_some() { hidden.push(f.id.clone()) } else { visible.push(f.clone()) }
-            }
-        }
-        {
+        let home = disko_core::paths::home().to_string_lossy().to_string();
+        let (announce, hide) = {
             let mut map = self.findings.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-            for f in list {
+            let blocked = self.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut touched = Vec::with_capacity(list.len());
+            for mut f in list {
+                touched.push(f.id.clone());
+                // Nobody can remove what System Integrity Protection guards: not clutter.
+                let sip = f.paths.iter().any(|p| !p.starts_with(&home) && disko_clutter::util::sip_protected(Path::new(p)));
+                // Findings that act through a tool or only explain something may have no paths or size.
                 let keep_without_size = matches!(f.action, disko_core::Action::Inspect | disko_core::Action::Command { .. } | disko_core::Action::ClearDownloads);
-                if !keep_without_size && (f.paths.is_empty() || f.bytes == 0 && f.category != Category::Leftovers && f.category != Category::OldVersions) {
+                if sip || !keep_without_size && (f.paths.is_empty() || f.bytes == 0 && f.category != Category::Leftovers && f.category != Category::OldVersions) {
                     map.remove(&f.id);
                     continue;
                 }
+                if f.busy.is_none() {
+                    if let Some((why, _)) = blocked.get(&f.id) {
+                        f.busy = Some(why.clone());
+                    } else if f.admin && !(f.safety == Safety::Safe && f.action == Action::Delete) {
+                        f.busy = Some(ADMIN_ONLY.into());
+                    }
+                }
                 map.insert(f.id.clone(), f);
+            }
+            let mut shadowed = self.shadowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (mut hide, show) = disko_clutter::overlap::reshadow(&map, &mut shadowed, &touched);
+            let mut announce = Vec::new();
+            for id in touched.iter().chain(show.iter()) {
+                match map.get(id) {
+                    Some(f) if !shadowed.contains(id) => announce.push(f.clone()),
+                    _ => hide.push(id.clone()),
+                }
+            }
+            (announce, hide)
+        };
+        self.publish(announce, hide);
+    }
+
+    /// Queue findings for the UI (the kept ones as removals) and ids to take away.
+    fn publish(&self, announce: Vec<Finding>, mut hide: Vec<String>) {
+        let mut visible = Vec::new();
+        {
+            let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let keep = store.keep();
+            for f in announce {
+                if keep.finding_kept_by(&f).is_some() { hide.push(f.id) } else { visible.push(f) }
             }
         }
         let mut p = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -175,7 +215,7 @@ impl Hub {
             p.remove.remove(&f.id);
             p.upsert.insert(f.id.clone(), f);
         }
-        for id in hidden {
+        for id in hide {
             p.upsert.remove(&id);
             p.remove.insert(id);
         }
@@ -185,13 +225,16 @@ impl Hub {
         if ids.is_empty() {
             return;
         }
-        let mut map = self.findings.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut p = self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for id in ids {
-            map.remove(id);
-            p.upsert.remove(id);
-            p.remove.insert(id.clone());
-        }
+        let show = {
+            let mut map = self.findings.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for id in ids {
+                map.remove(id);
+            }
+            let mut shadowed = self.shadowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (_, show) = disko_clutter::overlap::reshadow(&map, &mut shadowed, ids);
+            show.iter().filter_map(|id| map.get(id).cloned()).collect::<Vec<_>>()
+        };
+        self.publish(show, ids.to_vec());
     }
 
     fn changed(&self, paths: Vec<String>) {
@@ -307,6 +350,43 @@ impl Hub {
         std::thread::spawn(move || hub.background_loop());
     }
 
+    /// For the `disko` command line: load the snapshot (or scan, if there's none or it's unusable)
+    /// and find clutter, all before returning. No watching, no background work.
+    pub fn start_blocking(self: &Arc<Self>, on_progress: &(dyn Fn(&ScanProgress) + Sync)) {
+        self.started.store(true, Ordering::SeqCst);
+        let age = self.engine.load_snapshot();
+        *self.snapshot_age.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = age;
+        {
+            let (rules, home) = {
+                let mut s = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                (s.active_rules(), s.home().to_path_buf())
+            };
+            self.upsert(disko_memory::rules::static_findings(&rules, &home, 200));
+        }
+        if self.engine.needs_scan() {
+            let hub = self.clone();
+            let probes = std::thread::spawn(move || hub.run_probes());
+            let sink = |ev: EngineEvent| {
+                if let EngineEvent::Progress(p) = &ev {
+                    on_progress(p);
+                }
+                self.on_event(ev);
+            };
+            let m: Arc<dyn WalkMatcher> = self.matchers.clone();
+            if self.engine.scan(m, Arc::new(AtomicBool::new(false)), &sink).is_ok() {
+                *self.snapshot_age.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Duration::ZERO);
+                let _ = self.engine.save_snapshot();
+            }
+            let _ = probes.join();
+        } else {
+            let hub = self.clone();
+            let probes = std::thread::spawn(move || hub.run_probes());
+            self.rematch_from_snapshot();
+            let _ = probes.join();
+        }
+        self.flush();
+    }
+
     fn start_watch(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let sink: Arc<dyn Fn(EngineEvent) + Send + Sync> = Arc::new(move |ev| {
@@ -359,6 +439,8 @@ impl Hub {
                     }
                 }
                 hub.clutter().reset();
+                // A fresh look at everything a clean couldn't remove last time.
+                hub.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
                 (hub.emit)("scan:progress", json!(ScanProgress { phase: "probes".into(), ..Default::default() }));
                 let probes = {
                     let h = hub.clone();
@@ -409,8 +491,13 @@ impl Hub {
     /// Every few seconds: pick up memory changes made by agents; every 10 minutes: due routines.
     fn background_loop(self: Arc<Self>) {
         let mut last_routines = Instant::now() - Duration::from_secs(3600);
+        let mut tick = 0u64;
         loop {
             std::thread::sleep(Duration::from_secs(3));
+            tick += 1;
+            if tick.is_multiple_of(5) {
+                self.recheck_blocked();
+            }
             let changed = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refresh();
             if changed {
                 self.memory_changed();
@@ -422,10 +509,67 @@ impl Hub {
         }
     }
 
+    /// Findings a clean skipped because something was using them come back once it stopped.
+    fn recheck_blocked(&self) {
+        let ids: Vec<String> = self.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(_, (_, recheck))| *recheck).map(|(id, _)| id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let clutter = self.clutter();
+        let procs = clutter.fresh_procs();
+        let (free, gone): (Vec<Finding>, Vec<String>) = {
+            let map = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let gone = ids.iter().filter(|id| !map.contains_key(*id)).cloned().collect();
+            let free = ids.iter().filter_map(|id| map.get(id)).filter(|f| clutter.busy_now(f, &procs).is_none()).cloned().collect();
+            (free, gone)
+        };
+        {
+            let mut blocked = self.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for id in gone.iter().chain(free.iter().map(|f| &f.id)) {
+                blocked.remove(id);
+            }
+        }
+        self.upsert(free.into_iter().map(|mut f| {
+            f.busy = None;
+            f
+        }).collect());
+    }
+
+    /// Findings a clean left in place: mark them with why, so they're neither counted as
+    /// clutter you can remove nor offered again until that changes.
+    fn mark_blocked(&self, findings: &[Finding], result: &CleanResult) {
+        let mut why: HashMap<&str, (&str, bool)> = HashMap::new();
+        for x in &result.skipped {
+            let recheck = x.error != disko_clutter::clean::NEEDS_ADMIN;
+            why.entry(x.path.as_str()).or_insert((x.error.as_str(), recheck));
+        }
+        for x in &result.failed {
+            why.entry(x.path.as_str()).or_insert((x.error.as_str(), false));
+        }
+        let mut marked = Vec::new();
+        {
+            let map = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut blocked = self.blocked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for f in findings.iter().filter(|f| !result.removed.contains(&f.id)) {
+                let Some(current) = map.get(&f.id) else { continue };
+                let Some((reason, recheck)) = f.paths.iter().map(String::as_str).chain(std::iter::once(f.title.as_str())).find_map(|p| why.get(p)) else { continue };
+                if reason.contains("keep list") {
+                    continue;
+                }
+                let reason = if *reason == disko_clutter::clean::NEEDS_ADMIN { ADMIN_ONLY } else { reason };
+                blocked.insert(f.id.clone(), (reason.to_string(), *recheck));
+                let mut g = current.clone();
+                g.busy = Some(reason.to_string());
+                marked.push(g);
+            }
+        }
+        self.upsert(marked);
+    }
+
     // ---------- queries ----------
 
     pub fn visible_findings(&self) -> Vec<Finding> {
-        let all: Vec<Finding> = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect();
+        let all = self.all_findings();
         let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let keep = store.keep();
         let mut v: Vec<Finding> = all.into_iter().filter(|f| keep.finding_kept_by(f).is_none()).collect();
@@ -433,8 +577,11 @@ impl Hub {
         v
     }
 
+    /// Every finding, kept ones included, without those another finding already covers.
     pub fn all_findings(&self) -> Vec<Finding> {
-        self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner).values().cloned().collect()
+        let map = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let shadowed = self.shadowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.values().filter(|f| !shadowed.contains(&f.id)).cloned().collect()
     }
 
     pub fn volume(&self) -> VolumeInfo {
@@ -594,6 +741,7 @@ impl Hub {
                 self.drop_findings(&stale);
             }
         }
+        self.mark_blocked(&findings, &result);
         self.after_removal(&findings, &result);
         disko_apps::size::invalidate(None);
         result
@@ -677,6 +825,121 @@ impl Hub {
         result
     }
 
+    /// Remove every Safe finding that isn't busy or root-owned: the one-tap clean (menu bar).
+    pub fn clean_safe(&self) -> CleanResult {
+        let ids: Vec<String> = self.visible_findings().into_iter().filter(|f| f.safety == Safety::Safe && f.busy.is_none() && !f.admin && !matches!(f.action, Action::Inspect)).map(|f| f.id).collect();
+        if ids.is_empty() {
+            return CleanResult::default();
+        }
+        self.clean(&ids, &[], &[])
+    }
+
+    // ---------- agent sessions ----------
+
+    /// Delete agent sessions. Codex threads go through `codex delete --force <id>` (Codex keeps
+    /// its database right and gives the space back; permanent, like deleting in Codex), then
+    /// their images go to the Trash. Everything else goes to the Trash (Undo), through `clean`.
+    pub fn delete_sessions(&self, refs: &[SessionRef]) -> CleanResult {
+        let home = disko_core::paths::home();
+        let codex_root = home.join(".codex");
+        let codex = disko_apps::sessions::codex::codex_bin(&home);
+        let mut result = CleanResult::default();
+        let mut trash: Vec<String> = Vec::new();
+        for r in refs {
+            let uuid = r.id.len() == 36 && r.id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+            match (&codex, r.tool.as_str()) {
+                (Some(bin), "codex") if uuid => {
+                    if disko_apps::sessions::codex::writer_active(&codex_root, &r.id) {
+                        result.skipped.push(CleanFailure { path: r.id.clone(), error: "Running in Codex".into() });
+                        continue;
+                    }
+                    let before: u64 = r.paths.iter().filter(|p| p.contains("/.codex/sessions/") || p.contains("/.codex/archived_sessions/")).map(|p| ops::allocated(Path::new(p))).sum();
+                    match ops::run_command(&[bin.to_string_lossy().to_string(), "delete".into(), "--force".into(), r.id.clone()]) {
+                        Ok(()) => {
+                            result.removed.push(r.id.clone());
+                            result.freed += before + r.db_bytes;
+                            result.deleted.extend(r.paths.iter().filter(|p| std::fs::symlink_metadata(p).is_err()).cloned());
+                            // What Codex leaves (generated images, attachments) goes to the Trash.
+                            trash.extend(r.paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).cloned());
+                        }
+                        Err(e) => result.failed.push(CleanFailure { path: r.id.clone(), error: format!("Codex couldn't delete it: {e}") }),
+                    }
+                }
+                _ => trash.extend(r.paths.iter().cloned()),
+            }
+        }
+        if !result.deleted.is_empty() {
+            self.after_removal(&[], &CleanResult { deleted: result.deleted.clone(), ..Default::default() });
+        }
+        if !trash.is_empty() {
+            let t = self.clean(&[], &[], &trash);
+            result.freed += t.freed;
+            result.trashed.extend(t.trashed);
+            result.failed.extend(t.failed);
+            result.skipped.extend(t.skipped);
+        }
+        disko_apps::size::invalidate(None);
+        result
+    }
+
+    // ---------- large files, cloud, games ----------
+
+    /// The biggest files you own (see `large.rs`), largest first. Kept files are left out.
+    pub fn large_files(&self, min_bytes: u64, limit: usize) -> Vec<crate::large::LargeFile> {
+        let home = disko_core::paths::home().to_string_lossy().to_string();
+        let roots = vec![home.clone(), "/Users/Shared".to_string()];
+        let nodes = self.engine.largest_files_in(&roots, limit * 2, min_bytes, &|p, n| crate::large::skip_dir(p, n, &home));
+        let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let nodes: Vec<TreeNode> = nodes.into_iter().filter(|n| !store.is_kept(&n.path)).collect();
+        drop(store);
+        let mut v = crate::large::rows(nodes, &home);
+        v.truncate(limit);
+        v
+    }
+
+    /// Remove local copies of cloud files (they stay in the cloud). Reported like a clean:
+    /// `freed` is what the disk got back, failures per file.
+    pub fn offload(&self, paths: &[String]) -> CleanResult {
+        let mut r = CleanResult::default();
+        let mut dirs = BTreeSet::new();
+        // "iCloud Drive" as a whole is every container in Mobile Documents.
+        let icloud = disko_core::paths::home().join("Library/Mobile Documents");
+        let paths: Vec<String> = paths
+            .iter()
+            .flat_map(|p| {
+                if Path::new(p) == icloud {
+                    std::fs::read_dir(&icloud).into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().to_string()).collect::<Vec<_>>()
+                } else {
+                    vec![p.clone()]
+                }
+            })
+            .collect();
+        for p in &paths {
+            let path = Path::new(p);
+            let before = disko_apps::cloud::local_usage(path).0;
+            match ops::offload(path) {
+                Ok((_, failed)) => {
+                    let after = disko_apps::cloud::local_usage(path).0;
+                    r.freed += before.saturating_sub(after);
+                    if failed.is_empty() {
+                        r.removed.push(p.clone());
+                    }
+                    r.failed.extend(failed.into_iter().map(|(path, error)| CleanFailure { path, error }));
+                }
+                Err(e) => r.failed.push(CleanFailure { path: p.clone(), error: e }),
+            }
+            dirs.insert(path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_else(|| p.clone()));
+            dirs.insert(p.clone());
+        }
+        let dirs: Vec<String> = dirs.into_iter().collect();
+        let m = self.matchers.clone();
+        let changed = self.engine.refresh(&dirs, &*m, &|ev| self.on_event(ev));
+        self.changed(changed);
+        self.flush();
+        (self.emit)("volume", json!(self.engine.volume()));
+        r
+    }
+
     // ---------- memory & routines ----------
 
     pub fn memory(&self) -> Memory {
@@ -757,6 +1020,18 @@ impl Hub {
             }
         }
     }
+}
+
+/// One session to delete (from the Agents page).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct SessionRef {
+    pub tool: String,
+    pub id: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Of its size, what sits in the tool's database (reported as freed after a native delete).
+    #[serde(default)]
+    pub db_bytes: u64,
 }
 
 /// The one Hub of this process (for code paths that only have `&Hub`).

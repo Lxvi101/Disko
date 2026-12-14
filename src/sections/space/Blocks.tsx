@@ -31,12 +31,12 @@ export const Blocks: React.FC<{ tree: MapNode }> = ({ tree }) => {
     treemap<MapNode>()
       .tile(treemapSquarify.ratio(1.25))
       .size([box.w, box.h])
-      .paddingInner(8)
+      .paddingInner(4)
       .paddingOuter(0)
-      .paddingTop((d) => (d.depth === 1 && d.x1 - d.x0 > 190 && d.y1 - d.y0 > 130 ? 52 : d.depth === 1 ? 8 : 0))
-      .paddingLeft((d) => (d.depth === 1 ? 8 : 0))
-      .paddingRight((d) => (d.depth === 1 ? 8 : 0))
-      .paddingBottom((d) => (d.depth === 1 ? 8 : 0))
+      .paddingTop((d) => (d.depth === 1 && d.x1 - d.x0 > 160 && d.y1 - d.y0 > 100 ? 30 : d.depth === 1 ? 4 : 0))
+      .paddingLeft((d) => (d.depth === 1 ? 4 : 0))
+      .paddingRight((d) => (d.depth === 1 ? 4 : 0))
+      .paddingBottom((d) => (d.depth === 1 ? 4 : 0))
       .round(true)(root);
     const top = (root.children ?? []) as Tile[];
     return top.map((t, i) => ({ t, hue: hueFor(i) }));
@@ -68,13 +68,13 @@ const Block: React.FC<{ t: Tile; hue: number; depth: number; ox?: number; oy?: n
   const a = cat ? (dark ? 40 : 42) : n.kind === 'hidden' ? 22 : n.kind === 'other' ? 12 : depth === 1 ? (dark ? 9 : 13) : dark ? 18 : 22;
   const vivid = !!cat || n.kind === 'hidden';
   const kids = (t.children ?? []) as Tile[];
-  const headed = depth === 1 && w > 190 && h > 130 && kids.length > 0;
-  const showLabel = !headed && w > 96 && h > 64;
-  const showIcon = !headed && w > 44 && h > 44 && (!showLabel || h > 116);
+  const headed = depth === 1 && w > 160 && h > 100 && kids.length > 0;
+  const showLabel = !headed && w > 72 && h > 40;
+  const showIcon = !headed && w > 36 && h > 36 && (!showLabel || h > 84);
   const s = splitBytes(t.value ?? n.bytes);
   const pickable = n.kind === 'dir' || n.kind === 'file';
   const selectable = pickable && !n.protected;
-  const r = Math.min(18, Math.max(6, Math.min(w, h) * 0.12));
+  const r = Math.min(8, Math.max(3, Math.min(w, h) * 0.06));
   return (
     <>
       <motion.div
@@ -109,21 +109,21 @@ const Block: React.FC<{ t: Tile; hue: number; depth: number; ox?: number; oy?: n
           >
             {picked && <div className="absolute inset-0" style={{ background: 'var(--accent-soft)' }} />}
             {headed && (
-              <div className="absolute left-0 right-0 top-0 h-[52px] flex items-center gap-2.5 px-3.5">
-                <NodeIcon node={n} size={28} />
-                <span className="font-medium text-[15px] truncate min-w-0">{n.name}</span>
+              <div className="absolute left-0 right-0 top-0 h-[30px] flex items-center gap-2 px-2.5">
+                <NodeIcon node={n} size={16} />
+                <span className="font-semibold text-[12px] truncate min-w-0">{n.name}</span>
                 <span className="flex-1" />
-                <span className="num font-semibold text-[16px] whitespace-nowrap shrink-0">{s.value} <span className="unit">{s.unit}</span></span>
+                <span className="num text-[12px] whitespace-nowrap shrink-0">{s.value} <span className="unit">{s.unit}</span></span>
                 <span className={`shrink-0 ${picked ? '' : 'w-0 overflow-hidden group-hover:w-auto group-hover:overflow-visible'}`}>
-                  <Checkbox checked={picked} onChange={() => toggle(sel.node(n))} color="var(--accent)" size={22} />
+                  <Checkbox checked={picked} onChange={() => toggle(sel.node(n))} color="var(--accent)" />
                 </span>
               </div>
             )}
             {(showIcon || showLabel) && (
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-2 gap-1">
-                {showIcon && <NodeIcon node={n} size={Math.min(40, Math.max(22, Math.min(w, h) * 0.26))} />}
-                {showLabel && <span className="font-medium truncate max-w-full text-[14px]">{n.name}</span>}
-                {showLabel && <span className="num font-semibold text-[15px]">{s.value} <span className="unit">{s.unit}</span></span>}
+                {showIcon && <NodeIcon node={n} size={Math.min(24, Math.max(16, Math.min(w, h) * 0.16))} />}
+                {showLabel && <span className="truncate max-w-full text-[12px]">{n.name}</span>}
+                {showLabel && <span className="num text-[11px] muted">{s.value} <span className="unit">{s.unit}</span></span>}
               </div>
             )}
           </div>

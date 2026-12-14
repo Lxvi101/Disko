@@ -3,7 +3,12 @@
 //! `attachments/<id>/`. Titles and working folders come from the newest `state_N.sqlite`
 //! (threads table, read-only) and `session_index.jsonl`; files the database doesn't know are
 //! read directly (the `session_meta` first line has the cwd). `worktrees/<name>/` are Codex's
-//! own checkouts. `thread_history_N.sqlite` is a shared index of all threads, rebuilt by Codex.
+//! own checkouts. `thread_history_N.sqlite` holds every thread's turns and items (Codex's main
+//! store since paginated history): its per-thread share counts as the session's `db_bytes`.
+//!
+//! Threads are deleted the Codex way (`codex delete --force <id>`): Codex removes the rollout,
+//! the database rows and the index entries together, and gives the space back. Threads whose
+//! rollout file was removed some other way still have rows there; they're "left behind".
 
 use super::{git, t3::Names, Found, Raw, SessionEnv};
 use crate::util::{self, clean_title, name_of};
@@ -15,6 +20,63 @@ struct Row {
     title: Option<String>,
     created: Option<i64>,
     updated: Option<i64>,
+    archived: bool,
+    /// Spawned by another thread (subagent, guardian): deleted with its parent, not listed.
+    child: bool,
+}
+
+/// Codex's command line, when installed (its own standalone install first).
+pub fn codex_bin(home: &Path) -> Option<PathBuf> {
+    [home.join(".codex/packages/standalone/current/bin/codex"), home.join(".local/bin/codex"), PathBuf::from("/opt/homebrew/bin/codex"), PathBuf::from("/usr/local/bin/codex")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Is a Codex process writing this thread right now? Codex holds an exclusive lock on
+/// `thread-writer-locks/<id>.lock` while it does. Tested without waiting and released at once.
+pub fn writer_active(root: &Path, id: &str) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let Ok(f) = std::fs::File::open(root.join("thread-writer-locks").join(format!("{id}.lock"))) else { return false };
+    let fd = f.as_raw_fd();
+    // SAFETY: flock on a file descriptor we own; released right away.
+    let got = unsafe { libc::flock(fd, libc::LOCK_SH | libc::LOCK_NB) } == 0;
+    if got {
+        unsafe { libc::flock(fd, libc::LOCK_UN) };
+    }
+    !got
+}
+
+/// Bytes each thread takes in `thread_history_N.sqlite` (items + turns). One grouped read of
+/// the whole database (seconds on a big one), cached for 10 minutes.
+fn history_bytes(root: &Path) -> HashMap<String, u64> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<Option<(PathBuf, Instant, HashMap<String, u64>)>>> = OnceLock::new();
+    let Some(db) = newest_db(root, "thread_history_") else { return HashMap::new() };
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((p, at, m)) = cache.lock().unwrap().as_ref() {
+        if *p == db && at.elapsed() < Duration::from_secs(600) {
+            return m.clone();
+        }
+    }
+    let mut out: HashMap<String, u64> = HashMap::new();
+    if let Some(c) = util::open_ro(&db) {
+        for (table, col) in [("thread_items", "item_json"), ("thread_turns", "*")] {
+            let sql = if col == "*" {
+                // Turns are small; count rows at a nominal size rather than parse their columns.
+                format!("SELECT thread_id, COUNT(*) * 512 FROM {table} GROUP BY thread_id")
+            } else {
+                format!("SELECT thread_id, SUM(LENGTH({col})) FROM {table} GROUP BY thread_id")
+            };
+            let Ok(mut st) = c.prepare(&sql) else { continue };
+            let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1).unwrap_or(0))));
+            for (id, b) in rows.into_iter().flatten().flatten() {
+                *out.entry(id).or_default() += b.max(0) as u64;
+            }
+        }
+    }
+    *cache.lock().unwrap() = Some((db, Instant::now(), out.clone()));
+    out
 }
 
 fn newest_db(root: &Path, prefix: &str) -> Option<PathBuf> {
@@ -33,7 +95,16 @@ fn newest_db(root: &Path, prefix: &str) -> Option<PathBuf> {
 fn load_rows(root: &Path) -> HashMap<String, Row> {
     let mut out = HashMap::new();
     let Some(c) = newest_db(root, "state_").and_then(|p| util::open_ro(&p)) else { return out };
-    let Ok(mut st) = c.prepare("SELECT id, cwd, title, first_user_message, created_at, updated_at FROM threads") else { return out };
+    // Newer Codex versions have `name`, `archived` and `source`; older ones may not.
+    let cols: Vec<String> = c.prepare("PRAGMA table_info(threads)").and_then(|mut st| st.query_map([], |r| r.get::<_, String>(1)).map(|r| r.flatten().collect())).unwrap_or_default();
+    let has = |c: &str| cols.iter().any(|x| x == c);
+    let sql = format!(
+        "SELECT id, cwd, {}, first_user_message, created_at, updated_at, {}, {} FROM threads",
+        if has("name") { "COALESCE(NULLIF(name, ''), title)" } else { "title" },
+        if has("archived") { "archived" } else { "0" },
+        if has("source") { "source" } else { "''" },
+    );
+    let Ok(mut st) = c.prepare(&sql) else { return out };
     let rows = st.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -42,11 +113,14 @@ fn load_rows(root: &Path) -> HashMap<String, Row> {
             r.get::<_, Option<String>>(3).unwrap_or(None),
             r.get::<_, Option<i64>>(4)?,
             r.get::<_, Option<i64>>(5)?,
+            r.get::<_, Option<i64>>(6).unwrap_or(None),
+            r.get::<_, Option<String>>(7).unwrap_or(None),
         ))
     });
-    for (id, cwd, title, first, created, updated) in rows.into_iter().flatten().flatten() {
+    for (id, cwd, title, first, created, updated, archived, source) in rows.into_iter().flatten().flatten() {
         let title = title.filter(|t| !t.trim().is_empty()).or(first);
-        out.insert(id, Row { cwd: cwd.filter(|c| !c.is_empty()), title, created: created.map(util::secs), updated: updated.map(util::secs) });
+        let child = source.as_deref().is_some_and(|s| s.contains("subagent"));
+        out.insert(id, Row { cwd: cwd.filter(|c| !c.is_empty()), title, created: created.map(util::secs), updated: updated.map(util::secs), archived: archived.unwrap_or(0) != 0, child });
     }
     out
 }
@@ -121,6 +195,26 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
         });
         e.paths.push(f);
     }
+    // Threads Codex still lists whose rollout file is already gone: their history is still in
+    // Codex's database (and maybe images). Left behind; `codex delete` clears them.
+    for (id, row) in &rows {
+        if row.child || by_id.contains_key(id) {
+            continue;
+        }
+        by_id.insert(
+            id.clone(),
+            Raw {
+                id: id.clone(),
+                title: row.title.as_deref().and_then(|t| clean_title(t, 120)),
+                project: row.cwd.clone().map(PathBuf::from),
+                started: row.created,
+                last_used: row.updated,
+                kind: "session",
+                left_behind: Some("Its transcript is already gone; Codex still keeps its history".into()),
+                ..Default::default()
+            },
+        );
+    }
     for dir in ["generated_images", "attachments"] {
         for p in util::subdirs(&root.join(dir)) {
             if let Some(r) = by_id.get_mut(&name_of(&p)) {
@@ -128,14 +222,30 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
             }
         }
     }
+    let history = history_bytes(&root);
+    let native = codex_bin(&env.home).map(|_| "Deleted in Codex".to_string());
     for r in by_id.values_mut() {
         if r.title.is_none() {
             r.title = r.project.as_ref().and_then(|p| names.folders.get(p).cloned());
         }
-        if r.last_used.is_some_and(|t| env.now - t < 120) {
+        let row = rows.get(&r.id);
+        if row.is_some_and(|x| x.archived) && r.warning.is_none() {
+            r.warning = Some("Archived in Codex".into());
+        }
+        // Only threads Codex knows can be deleted through Codex.
+        if row.is_some() {
+            r.db_bytes = history.get(&r.id).copied().unwrap_or(0);
+            r.native = native.clone();
+        }
+        if writer_active(&root, &r.id) {
+            r.busy = Some("Running in Codex".into());
+        } else if r.last_used.is_some_and(|t| env.now - t < 120) {
             r.busy = Some("Active a moment ago".into());
         }
     }
+    // Subagent threads aren't listed (Codex deletes them with their parent), but their rollout
+    // files are: fold them out when the parent is known.
+    by_id.retain(|id, _| !rows.get(id).is_some_and(|r| r.child));
     found.sessions = by_id.into_values().collect();
 
     // Codex's own worktrees: worktrees/<name>/<repo checkout>.
@@ -160,7 +270,8 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
 
     let mut shared: Vec<(String, PathBuf, bool, String)> = Vec::new();
     if let Some(p) = newest_db(&root, "thread_history_") {
-        shared.push(("Thread history index".into(), p, false, "Codex's searchable copy of all threads. Archive threads in Codex to shrink it.".into()));
+        shared.push(("Thread history".into(), p, false, "Every Codex thread's turns and items, shared by all threads. Deleting a thread (here or in Codex) shrinks it; archiving doesn't.".into()));
+        found.db_label = Some("Thread history".into());
     }
     if let Some(p) = newest_db(&root, "logs_") {
         shared.push(("Log database".into(), p, false, "Codex's logs. Managed by Codex.".into()));

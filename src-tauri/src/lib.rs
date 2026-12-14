@@ -3,7 +3,10 @@
 //! summary as JSON, used to compare releases).
 
 mod backend;
+mod cli;
 mod hub;
+mod large;
+mod menubar;
 
 use disko_core::{CleanFailure, CleanResult, Finding, Trashed, TreeNode};
 use disko_memory::{Memory, MemoryOp};
@@ -208,6 +211,99 @@ async fn mcp_install(client: String) -> Result<Vec<McpClient>, String> {
     .await?
 }
 
+// ---------- large files, cloud, games, command line ----------
+
+#[tauri::command]
+async fn large_files(hub: State<'_, HubState>, min_bytes: Option<u64>, limit: Option<usize>) -> Result<Vec<large::LargeFile>, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.large_files(min_bytes.unwrap_or(100_000_000), limit.unwrap_or(400).min(2000))).await
+}
+
+#[tauri::command]
+async fn cloud_places() -> Result<Vec<disko_apps::cloud::CloudPlace>, String> {
+    bg(disko_apps::cloud::places).await
+}
+
+#[tauri::command]
+async fn offload(hub: State<'_, HubState>, paths: Vec<String>) -> Result<CleanResult, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.offload(&paths)).await
+}
+
+#[tauri::command]
+async fn games() -> Result<Vec<disko_apps::launchers::Game>, String> {
+    bg(disko_apps::launchers::games).await
+}
+
+/// Ask the launcher to uninstall a game (Steam opens its own uninstall dialog).
+#[tauri::command]
+fn launcher_uninstall(id: String) -> Result<(), String> {
+    let appid = id.strip_prefix("steam:").filter(|a| !a.is_empty() && a.chars().all(|c| c.is_ascii_digit())).ok_or("Only Steam games uninstall in their launcher.")?;
+    std::process::Command::new("/usr/bin/open").arg(format!("steam://uninstall/{appid}")).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_photos() -> Result<(), String> {
+    std::process::Command::new("/usr/bin/open").args(["-b", "com.apple.Photos"]).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Link `disko` into a folder on PATH. Returns the link's path.
+#[tauri::command]
+async fn install_cli() -> Result<String, String> {
+    bg(menubar::install_cli).await?
+}
+
+#[tauri::command]
+fn cli_installed() -> Option<String> {
+    menubar::cli_link()
+}
+
+#[tauri::command]
+async fn delete_sessions(hub: State<'_, HubState>, sessions: Vec<hub::SessionRef>) -> Result<CleanResult, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.delete_sessions(&sessions)).await
+}
+
+/// Open Terminal with T3's own database repair (`t3 doctor --fix`), so the user sees it run.
+#[tauri::command]
+fn t3_doctor_fix() -> Result<(), String> {
+    let home = disko_core::paths::home();
+    let t3 = home.join(".t3/bin/t3");
+    if !t3.is_file() {
+        return Err("T3 Code's command line isn't installed.".into());
+    }
+    let script = std::env::temp_dir().join("disko-t3-doctor.command");
+    let body = format!("#!/bin/zsh\necho 'Quit T3 Code first. This rewrites its database and can take a while.'\n'{}' doctor --fix\n", t3.to_string_lossy().replace('\'', "'\\''"));
+    std::fs::write(&script, body).map_err(|e| e.to_string())?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    std::process::Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&script).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn show_main(app: AppHandle) {
+    menubar::hide_popover(&app);
+    menubar::show_window(&app);
+}
+
+#[tauri::command]
+async fn clean_safe(hub: State<'_, HubState>) -> Result<CleanResult, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.clean_safe()).await
+}
+
+#[tauri::command]
+fn menubar_settings() -> menubar::Settings {
+    menubar::Settings::load()
+}
+
+#[tauri::command]
+fn set_menubar_settings(app: AppHandle, settings: menubar::Settings) -> Result<(), String> {
+    settings.save()?;
+    menubar::apply(&app, &settings);
+    Ok(())
+}
+
 /// Panics (on any thread) go to ~/Library/Logs/Disko/disko.log, so a misbehaving long-running app
 /// leaves evidence. The default hook still runs.
 fn log_panics() {
@@ -226,6 +322,22 @@ fn log_panics() {
     }));
 }
 
+/// `disko <command>` (the command line). See `cli.rs`.
+pub fn cli(args: &[String]) -> i32 {
+    log_panics();
+    cli::run(args)
+}
+
+/// Is this invocation the command line? `disko …` through the installed link, or `Disko <command>`.
+pub fn is_cli(argv0: &str, args: &[String]) -> bool {
+    let name = std::path::Path::new(argv0).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // The app's own flags (`--mcp`, `--bench`, `--json apps`) win, also through the link.
+    if args.first().map(|a| matches!(a.as_str(), "--mcp" | "--bench" | "--json")).unwrap_or(false) || args.iter().any(|a| a == "--mcp") {
+        return false;
+    }
+    name == "disko" || args.first().map(|a| cli::COMMANDS.contains(&a.as_str())).unwrap_or(false)
+}
+
 pub fn run() {
     log_panics();
     tauri::Builder::default()
@@ -237,15 +349,33 @@ pub fn run() {
             let emit: hub::Emit = Arc::new(move |name: &str, payload: Value| {
                 let _ = handle.emit(name, payload);
             });
-            app.manage::<HubState>(hub::create(emit, false));
+            let hub = hub::create(emit, false);
+            app.manage::<HubState>(hub.clone());
+            if let Err(e) = menubar::setup(app.handle(), hub) {
+                eprintln!("disko: menu bar item: {e}");
+            }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            // With "Keep running in the menu bar", closing the window only hides it.
+            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                if menubar::Settings::load().stay_running {
+                    api.prevent_close();
+                    menubar::hide_window(window.app_handle());
+                } else {
+                    // The hidden popover window would otherwise keep Disko running: quit.
+                    if let Some(hub) = window.app_handle().try_state::<HubState>() {
+                        let _ = hub.engine.save_snapshot();
+                    }
+                    window.app_handle().exit(0);
+                }
+            }
+            tauri::WindowEvent::Destroyed if window.label() == "main" => {
                 if let Some(hub) = window.app_handle().try_state::<HubState>() {
                     let _ = hub.engine.save_snapshot();
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             boot,
@@ -271,9 +401,29 @@ pub fn run() {
             icon,
             mcp_status,
             mcp_install,
+            large_files,
+            cloud_places,
+            offload,
+            games,
+            launcher_uninstall,
+            open_photos,
+            install_cli,
+            cli_installed,
+            menubar_settings,
+            set_menubar_settings,
+            show_main,
+            clean_safe,
+            delete_sessions,
+            t3_doctor_fix,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Disko");
+        .build(tauri::generate_context!())
+        .expect("error while running Disko")
+        .run(|app, event| {
+            // Clicking the Dock icon brings a hidden window back.
+            if let tauri::RunEvent::Reopen { .. } = event {
+                menubar::show_window(app);
+            }
+        });
 }
 
 /// `Disko --mcp`: MCP server on stdio. Uses the app's snapshot and FSEvents to be current within

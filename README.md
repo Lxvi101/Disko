@@ -17,10 +17,17 @@ installers that already did their job, coding-agent histories. Then it gets rid 
   themselves, Xcode device symbols for iOS versions you no longer run, simulator runtimes,
   Homebrew leftovers, Adobe payloads, dead launch agents…
 - **Apps and agents.** Every app with all its data. Every Claude Code, Codex and T3 Code
-  project and session with its size and date.
+  session in one list: running now, left behind, worktrees already pushed, old. Codex threads
+  are deleted the Codex way so its database shrinks too. In Apps, reset selected app data while
+  keeping the app installed.
 - **Mac storage.** Review local Time Machine snapshots, opened Mail attachments, cloud
-  downloads, similar images, download histories and Trash on mounted drives. In Apps, reset
-  selected app data while keeping the app installed. [Cleanup details](docs/system-clean.md)
+  downloads, similar images, download histories and Trash on mounted drives. [Cleanup details](docs/system-clean.md)
+- **Large files and the cloud.** Your biggest files on their own page, by kind. iCloud Drive,
+  Google Drive, Dropbox & co.: see what's downloaded and offload it (it stays in the cloud).
+- **Temporary files.** Leftovers in /tmp and your temporary folder from agent sessions and builds.
+- **Games.** Steam games uninstall through Steam; CrossOver bottles go to the Trash.
+- **Menu bar and Terminal.** Free space in the menu bar, and a `disko` command
+  (`disko large`, `disko clutter`, `disko clean <id>`).
 - **Memory.** Tell Disko what to keep and what to always clean ("build files every 2 days").
 - **Built for agents.** Disko is an MCP server: your coding agent can ask where the space went,
   explain any path, clean, and teach Disko new kinds of clutter. Connect it from the Memory tab.

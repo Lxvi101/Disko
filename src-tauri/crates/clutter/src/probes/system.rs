@@ -358,3 +358,107 @@ fn code_sign_clones(c: &Clutter) -> Vec<Finding> {
         })
         .collect()
 }
+
+/// Names in temporary folders that belong to the system or to live sessions (sockets, locks,
+/// launchd, tmux, ssh-agent …): never offered, whatever their age.
+const TEMP_KEEP_PREFIX: &[&str] = &["com.apple.", "launchd", ".X11-unix", ".ICE-unix", ".font-unix", "tmux-", "ssh-", "powerlog", "TemporaryItems", "Cleanup At Startup", "KSOutOfProcessFetcher", "MozillaUpdateLock", "storeagent", "WebKit", "ovs-", "app.disko", "disko-"];
+const TEMP_KEEP_SUFFIX: &[&str] = &[".sock", ".socket", ".pid", ".lock", ".lck"];
+
+/// Leftovers in /tmp and this user's $TMPDIR. macOS only clears them on restart (and $TMPDIR
+/// items after days without access), so on a Mac that stays up, agent sessions, builds and test
+/// runs pile up there. Only items owned by you and untouched for a day are offered; after three
+/// days (when macOS itself would clear $TMPDIR) they're Safe, before that Review (Trash). Items a
+/// running process works in, runs from or names on its command line are marked in use.
+pub fn temp(c: &Clutter) -> Vec<Finding> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = unsafe { libc::getuid() };
+    let procs = c.procs();
+    // Command lines of running processes (`--data /tmp/x`), when tools may run.
+    let args: Vec<String> = if c.env.tools {
+        run(std::path::Path::new("/bin/ps"), &["-axww", "-o", "args="], &c.env.home, std::time::Duration::from_secs(5)).map(|o| o.lines().map(String::from).collect()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let day = now() - DAY;
+    let three = now() - 3 * DAY;
+    let mut out = vec![];
+    for root in c.env.temp_dirs() {
+        let mut small: Vec<(PathBuf, Size)> = vec![];
+        for p in children(&root) {
+            let n = name_of(&p);
+            if TEMP_KEEP_PREFIX.iter().any(|k| n.starts_with(k)) || TEMP_KEEP_SUFFIX.iter().any(|k| n.ends_with(k)) {
+                continue;
+            }
+            let Ok(m) = fs::symlink_metadata(&p) else { continue };
+            if m.file_type().is_symlink() || m.uid() != uid || !(m.is_dir() || m.is_file()) {
+                continue;
+            }
+            let size = if m.is_dir() { du(&p) } else { Size { bytes: m.blocks() * 512, files: 1, newest: Some(m.mtime()) } };
+            let newest = size.newest.unwrap_or(0).max(m.mtime());
+            if newest > day || size.bytes == 0 {
+                continue;
+            }
+            let ps = s(&p);
+            // /tmp is /private/tmp: processes may name either.
+            let alt = ps.strip_prefix("/private").map(String::from);
+            let named = args.iter().any(|a| a.contains(&ps) || alt.as_deref().is_some_and(|x| a.contains(x)));
+            let busy = procs.cwd_inside(&p).or_else(|| procs.exe_inside(&p)).map(|x| format!("{} is using it", who(x))).or_else(|| named.then(|| "A running program uses it".to_string()));
+            if size.bytes < 20 * MIN && busy.is_none() {
+                small.push((p, size));
+                continue;
+            }
+            let safety = if newest < three { Safety::Safe } else { Safety::Review };
+            let (title, why_who) = temp_owner(&n);
+            let f = make("temp.item", Category::Temp, title, if m.is_dir() { "folder" } else { "file" }, vec![ps], size, safety, false, format!("Temporary {}{}, untouched since {}. Nothing needs it after the program that made it has finished.", if m.is_dir() { "folder" } else { "file" }, why_who, ago(Some(newest))))
+                .detail(crate::util::rel(&p, &c.env.home).map(|r| format!("~/{}", r.display())).unwrap_or_else(|| s(&p)))
+                .busy(busy);
+            out.push(f);
+        }
+        let total = small.iter().fold(Size::default(), |mut a, (_, s)| {
+            a.add(*s);
+            a
+        });
+        if total.bytes >= MIN {
+            let all_old = small.iter().all(|(p, s)| s.newest.unwrap_or(0).max(mtime(p).unwrap_or(0)) < three);
+            let label = if root.ends_with("tmp") { "/tmp" } else { "your temporary folder" };
+            out.push(
+                make("temp.small", Category::Temp, format!("Small temporary files in {label}"), "folder", small.iter().map(|(p, _)| s(p)).collect(), total, if all_old { Safety::Safe } else { Safety::Review }, false, format!("{} temporary items untouched for over a day.", small.len()))
+                    .keyed(&format!("temp:small:{}", s(&root))),
+            );
+        }
+    }
+    out
+}
+
+/// A friendly name for a temp item, from the tool that typically makes it.
+fn temp_owner(name: &str) -> (String, &'static str) {
+    let l = name.to_ascii_lowercase();
+    let who: Option<(&str, &str)> = [
+        ("claude", "Claude Code"),
+        ("codex", "Codex"),
+        ("t3", "T3 Code"),
+        ("cursor", "Cursor"),
+        ("playwright", "Playwright"),
+        ("puppeteer", "Puppeteer"),
+        ("chrome", "Chrome"),
+        ("cargo", "Rust builds"),
+        ("rustc", "Rust builds"),
+        ("node-compile-cache", "Node.js"),
+        ("npm-", "npm"),
+        ("pnpm", "pnpm"),
+        ("bun", "Bun"),
+        ("xcrun", "Xcode"),
+        ("swift", "Swift builds"),
+        ("go-build", "Go builds"),
+        ("pip-", "pip"),
+        ("uv-", "uv"),
+        ("vite", "Vite"),
+        ("next", "Next.js"),
+    ]
+    .into_iter()
+    .find(|(k, _)| l.starts_with(k) || l.contains(&format!("-{k}")) || l.contains(&format!("{k}-")));
+    match who {
+        Some((_, w)) => (format!("{w} temp: {name}"), " left by a tool"),
+        None => (format!("Temp: {name}"), ""),
+    }
+}

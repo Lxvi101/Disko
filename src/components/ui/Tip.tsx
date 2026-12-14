@@ -64,10 +64,10 @@ export const Tip: React.FC<{ content: React.ReactNode; children: React.ReactNode
       {pos && createPortal(
         <div
           role="tooltip"
-          className="fixed z-[200] pointer-events-none glass-strong rounded-xl px-3 py-2 text-[13px] leading-snug max-w-[280px]"
+          className="fixed z-[200] pointer-events-none glass-strong rounded-[7px] px-[9px] py-[6px] text-[11px] leading-[15px] max-w-[280px]"
           style={{
             left: Math.min(window.innerWidth - 150, Math.max(150, pos.x)),
-            top: pos.y + (pos.below ? 10 : -10),
+            top: pos.y + (pos.below ? 6 : -6),
             transform: `translate(-50%, ${pos.below ? '0' : '-100%'})`,
           }}
         >

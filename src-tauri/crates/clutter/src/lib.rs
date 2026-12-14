@@ -38,6 +38,7 @@ pub mod apps;
 pub mod clean;
 pub mod finding;
 pub mod group;
+pub mod overlap;
 pub mod probes;
 pub mod procs;
 pub mod rules;
@@ -91,6 +92,40 @@ impl Env {
     /// A system path ("/Library/Updates") under `root`.
     pub fn sys(&self, abs: &str) -> PathBuf {
         self.root.join(abs.trim_start_matches('/'))
+    }
+    /// The shared /tmp and this user's own temporary folder ($TMPDIR, `/var/folders/…/T`).
+    /// Fixtures use `<root>/private/tmp` and `<root>/private/var/folders/T`.
+    pub fn temp_dirs(&self) -> Vec<PathBuf> {
+        let mut v = vec![self.sys("/private/tmp")];
+        if self.root == Path::new("/") {
+            if let Some(t) = user_temp_dir() {
+                v.push(t);
+            }
+        } else {
+            v.push(self.sys("/private/var/folders/T"));
+        }
+        v
+    }
+}
+
+/// `confstr(_CS_DARWIN_USER_TEMP_DIR)`: where $TMPDIR points for this user.
+fn user_temp_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        const CS_DARWIN_USER_TEMP_DIR: libc::c_int = 65537;
+        let mut buf = vec![0u8; 1024];
+        // SAFETY: confstr writes at most buf.len() bytes, NUL-terminated.
+        let n = unsafe { libc::confstr(CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+        if n == 0 || n > buf.len() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&buf[..n - 1]).to_string();
+        let p = std::fs::canonicalize(s.trim_end_matches('/')).ok()?;
+        Some(p)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("TMPDIR").map(PathBuf::from)
     }
 }
 

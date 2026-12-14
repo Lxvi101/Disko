@@ -37,6 +37,15 @@ full disk), settings/memory in `~/Library/Application Support/app.disko`. Nothin
   See [System cleanup](system-clean.md).
 - Root-owned: `admin: true` → one macOS authorization prompt for the batch (`ops::delete_as_admin`).
 - Keep list always wins. In-use paths (`busy`) are skipped.
+- Category `temp`: items in /tmp and `$TMPDIR` owned by you and untouched for a day (agent
+  sessions, builds, test runs). Safe after 3 days (when macOS would clear `$TMPDIR` itself),
+  Review before. Sockets, locks and system names are never offered; items a process works in,
+  runs from or names on its command line are `busy`.
+- Clutter totals count only what can go now. `busy` also marks what Disko can't remove: root-owned
+  items that only go to the Trash, and items the last clean skipped (in use: rechecked every
+  ~15 s) or that were refused (until the next scan). Paths System Integrity Protection guards
+  are never findings. When two findings cover the same space, only one is listed (Disko's own
+  rule over a learned/community one; the containing one over the nested one).
 - Agents (MCP) never delete permanently: findings go to the Trash or run the owning tool's command.
   Rules from agents and the community pack are always `Review` and never run in routines.
 - After any removal the engine drops those paths from its tree immediately and the UI updates
@@ -65,6 +74,26 @@ All return JSON matching `crates/core/src/types.rs` (camelCase is NOT used; fiel
 | `routine_run` | `{ id: string }` | `CleanResult` |
 | `reveal` / `open` / `quicklook` | `{ path }` | `null` |
 | `open_full_disk_access` | – | `null` (opens System Settings pane) |
+| `large_files` | `{ minBytes?: number, limit?: number }` | `LargeFile[]`: your biggest files from the tree (home + /Users/Shared; `~/Library` only for iCloud Drive and cloud folders; never inside app bundles, libraries, `.git`, container engines' data or tools' hidden databases). Kept files are left out. |
+| `cloud_places` | – | `CloudPlace[]`: iCloud Drive, every `~/Library/CloudStorage` account (Google Drive, Dropbox, OneDrive, Box …) and Photos libraries, with local vs cloud-only bytes (from `SF_DATALESS`, nothing is downloaded) and the biggest downloaded items |
+| `offload` | `{ paths: string[] }` (inside iCloud Drive or a cloud folder) | `CleanResult`: local copies evicted (`NSFileManager.evictUbiquitousItem`), files stay in the cloud. `freed` = local bytes given back, `removed` = fully offloaded paths, `failed` per file (e.g. not uploaded yet). Nothing is deleted. |
+| `games` | – | `Game[]`: Steam games (`steam://uninstall/<id>` asks Steam) and CrossOver bottles (Trash) |
+| `launcher_uninstall` | `{ id: "steam:<appid>" }` | `null` (opens Steam's own uninstall dialog) |
+| `open_photos` | – | `null` |
+| `delete_sessions` | `{ sessions: { tool, id, paths, db_bytes }[] }` | `CleanResult`: Codex threads through `codex delete --force <id>` (permanent; Codex keeps its database right and frees the space; skipped while a Codex writer holds the thread), then leftover images to the Trash; all other sessions' paths to the Trash through `clean` |
+| `t3_doctor_fix` | – | `null` (opens Terminal running `~/.t3/bin/t3 doctor --fix`, T3's own database repair) |
+| `clean_safe` | – | `CleanResult` (every Safe, not-busy, not-admin finding: the menu bar popover's Clean) |
+| `show_main` | – | `null` (hides the popover, shows the main window) |
+| `menubar_settings` / `set_menubar_settings` | – / `{ settings: { stay_running: bool } }` | `{ stay_running }` / `null`. With `stay_running`, closing the window keeps Disko in the menu bar. |
+| `install_cli` / `cli_installed` | – | path of the `disko` link (in `/opt/homebrew/bin`, `/usr/local/bin` or `~/.local/bin`) / that path or `null` |
+
+The menu bar item shows free space; left click opens the `popover` window (`index.html#popover`,
+300×264, hides on blur), right click a menu (Open Disko, Keep Running in Menu Bar, Quit).
+
+`disko <command>` (through the installed link, or `Disko <command>`): `status` (default), `clutter`,
+`large [--min 500MB]`, `cloud`, `games`, `explain <path>`, `clean <id|path>… [--dry-run]`,
+`offload <path>…`; `--json` everywhere. It reads the app's snapshot (scans when there is none).
+`clean` follows the MCP rules: Trash or the owning tool's command, never permanent.
 
 ## Events (app → frontend)
 
@@ -77,6 +106,7 @@ All return JSON matching `crates/core/src/types.rs` (camelCase is NOT used; fiel
 | `tree:changed` | `{ paths: string[] }` folders whose totals changed (removal or FSEvents); refetch visible |
 | `volume` | `VolumeInfo` |
 | `memory` | `Memory` (changed, e.g. by an agent over MCP) |
+| `popover:shown` | `null`, to the popover window each time it opens |
 
 ## Apps & sessions types (owned by apps agent, mirrored in `src/lib/types.ts`)
 

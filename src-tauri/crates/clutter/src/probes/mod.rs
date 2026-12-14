@@ -8,6 +8,7 @@
 //! | `docker` | BuildKit cache, unused images (only when Docker/OrbStack is already running) |
 //! | `versions` | nvm/fnm/volta Node, pyenv, uv Python, rustup toolchains not default or pinned, rust-docs components, JetBrains old IDE dirs, Playwright/puppeteer old browser revisions, superseded releases of Claude Code, Codex, Cursor Agent, GitKraken CLI and Ardia (their own release folders only), editor extension folders VS Code/Cursor marked obsolete |
 //! | `leftovers` | data of uninstalled apps by bundle id across ~/Library, launch agents/daemons whose program is gone, empty Keystone plists, broken JDK registrations |
+//! | `temp` (in system.rs) | items in /tmp and $TMPDIR owned by you, untouched for a day (agent sessions, builds, test runs) |
 //! | `system` | app caches in ~/Library/Caches, logs and crash reports, Trash, installers in Downloads, staged macOS updates, iOS backups not updated for 6 months, Mail downloads, aerial wallpapers, previous Music/TV libraries, Chromium code-sign clones |
 //! | `deep` | retained ZIPs verified file-by-file against their extracted folder, Adobe version payloads/nested installers/staging, duplicate compiled speech models, TeX Live old years |
 //! | `patterns` | runtime pattern rules, expanded without a walk |
@@ -151,6 +152,7 @@ pub const ALL: &[Probe] = &[
     ("similar-images", images::probe),
     ("download-history", history::probe),
     ("downloads", system::downloads),
+    ("temp", system::temp),
     ("archives", deep::archives),
     ("adobe", deep::adobe),
     ("speech", deep::speech),

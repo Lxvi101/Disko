@@ -31,10 +31,13 @@ pub enum Category {
     Forgotten,
     /// The Trash and Disko's own leftovers.
     Trash,
+    /// Leftovers in /tmp and the per-user temporary folder ($TMPDIR): agent sessions, builds and
+    /// test runs leave them behind, and a Mac that rarely restarts never clears them.
+    Temp,
 }
 
 impl Category {
-    pub const ALL: [Category; 13] = [
+    pub const ALL: [Category; 14] = [
         Category::Build,
         Category::Cache,
         Category::Packages,
@@ -48,6 +51,7 @@ impl Category {
         Category::Extras,
         Category::Forgotten,
         Category::Trash,
+        Category::Temp,
     ];
 }
 
@@ -128,8 +132,9 @@ pub struct Finding {
     pub regrows: bool,
     /// One short sentence of evidence: "Xcode 16.2 is installed; this is 15.4's", "No app owns com.foo".
     pub why: String,
-    /// Set when something is using it right now ("Xcode is running"). The UI greys it out and
-    /// cleaning skips it.
+    /// Set when it can't be removed right now: something is using it ("Xcode is running"), only an
+    /// administrator can remove it, or the last clean was refused. The UI greys it out, leaves it
+    /// out of the clutter totals, and cleaning skips it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<String>,
     /// Needs an administrator password to remove.

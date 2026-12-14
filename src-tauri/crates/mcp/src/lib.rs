@@ -160,6 +160,11 @@ impl Server {
         })
     }
 
+    /// Call one tool directly (the `disko` command line uses this, so it follows the same rules).
+    pub fn call_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
+        tools::call(self, name, args)
+    }
+
     /// Handle one line of input; the reply line, if any.
     pub fn handle_line(&self, line: &str) -> Option<String> {
         if line.trim().is_empty() {

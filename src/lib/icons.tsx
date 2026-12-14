@@ -36,35 +36,23 @@ export const Glyph: React.FC<{ name: string; size?: number; color?: string; icon
     <span
       className={`inline-flex items-center justify-center shrink-0 ${className ?? ''}`}
       style={{
-        width: size, height: size, borderRadius: size * 0.3,
-        background: `linear-gradient(180deg, ${tint(col, 20)}, ${tint(col, 10)})`,
-        boxShadow: `inset 0 0 0 1px ${tint(col, 20)}, inset 0 1px 0 var(--hi)`,
-        color: ink(col, 22),
+        width: size, height: size, borderRadius: Math.max(4, size * 0.28),
+        background: size <= 18 ? 'transparent' : tint(col, 16),
+        color: ink(col, 12),
       }}
     >
-      <I size={size * 0.5} strokeWidth={1.7} />
+      <I size={size <= 18 ? size * 0.9 : size * 0.56} strokeWidth={size <= 18 ? 1.7 : 1.8} />
     </span>
   );
 };
 
-/**
- * The big section/category icon: frosted translucent glass with a soft inner light and a soft tinted
- * shadow beneath, like a glass folder on a calm field. Never glossy.
- */
+/** A category or section icon: a flat tinted tile with the glyph in the category tone. */
 export const GlassIcon: React.FC<{ icon: LucideIcon; color: string; size?: number; className?: string }> = ({ icon: I, color, size = 52, className }) => (
   <span
     className={`relative inline-flex items-center justify-center shrink-0 ${className ?? ''}`}
-    style={{
-      width: size, height: size, borderRadius: size * 0.3,
-      background: `linear-gradient(180deg, ${tint(color, 30)}, ${tint(color, 12)} 70%)`,
-      border: `1px solid ${tint(color, 26)}`,
-      boxShadow: `inset 0 1px 0 var(--hi), inset 0 -${size * 0.18}px ${size * 0.3}px -${size * 0.18}px ${tint(color, 45)}, 0 ${size * 0.22}px ${size * 0.4}px -${size * 0.26}px ${tint(color, 70)}`,
-      backdropFilter: 'blur(12px)',
-      WebkitBackdropFilter: 'blur(12px)',
-      color: ink(color, 38),
-    }}
+    style={{ width: size, height: size, borderRadius: Math.max(5, size * 0.28), background: tint(color, 16), color: ink(color, 12) }}
   >
-    <I size={size * 0.48} strokeWidth={1.6} />
+    <I size={size * 0.56} strokeWidth={1.8} />
   </span>
 );
 

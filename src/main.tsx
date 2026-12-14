@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
+import { Popover } from './popover/Popover';
 import { isTauri } from './lib/api';
 import './index.css';
 
@@ -32,8 +33,18 @@ window.addEventListener('mousedown', (e) => {
     .catch(() => {});
 });
 
+// The menu bar popover is its own small window on the same page (`index.html#popover`).
+const isPopover = window.location.hash === '#popover';
+if (isPopover) {
+  document.documentElement.classList.add('is-popover');
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  const theme = () => { document.documentElement.dataset.theme = mq.matches ? 'dark' : 'light'; };
+  theme();
+  mq.addEventListener('change', theme);
+}
+
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    {isPopover ? <Popover /> : <App />}
   </React.StrictMode>,
 );

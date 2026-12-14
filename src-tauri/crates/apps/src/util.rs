@@ -252,3 +252,15 @@ mod tests {
         assert_eq!(clean_title("abcdef", 3).as_deref(), Some("abc…"));
     }
 }
+
+/// "1.8 GB" (decimal units, like Finder).
+pub fn human(b: u64) -> String {
+    let f = b as f64;
+    if f >= 1e9 {
+        format!("{:.1} GB", f / 1e9)
+    } else if f >= 1e6 {
+        format!("{:.0} MB", f / 1e6)
+    } else {
+        format!("{:.0} KB", f / 1e3)
+    }
+}

@@ -78,6 +78,9 @@ pub struct AgentProject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<i64>,
     pub sessions: Vec<AgentSession>,
+    /// added: the project folder no longer exists (its sessions are left behind).
+    #[serde(default)]
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -100,6 +103,20 @@ pub struct AgentSession {
     /// added: worth knowing before deleting ("3 uncommitted files", "2 commits not pushed").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// added: the tool deletes it itself (Codex: `codex delete`), so its database stays right and
+    /// shrinks. Permanent, like deleting in the tool. Unset: `paths` go to the Trash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<String>,
+    /// added: of `bytes`, what sits inside the tool's shared database (freed by the native delete).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub db_bytes: u64,
+    /// added: why nothing needs it any more ("Project folder is gone", "Transcript already deleted").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_behind: Option<String>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

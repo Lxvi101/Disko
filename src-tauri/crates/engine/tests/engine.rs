@@ -181,6 +181,14 @@ fn totals_folding_and_views() {
     assert_eq!(largest[0].path, s(&f.root.join("a/big.bin")));
     let under = e.largest_files(Some(&s(&f.root.join("dl"))), 5);
     assert_eq!(under.len(), 1);
+    // Pruned: skipped folders and folders below the size floor are never entered.
+    let root_s = s(&f.root);
+    let all = e.largest_files_in(&[root_s.clone()], 10, 1, &|_, _| false);
+    assert_eq!(all[0].path, s(&f.root.join("a/big.bin")));
+    let no_a = e.largest_files_in(&[root_s.clone()], 10, 1, &|_, name| name == "a");
+    assert!(no_a.iter().all(|n| !n.path.starts_with(&s(&f.root.join("a/")))));
+    let huge = e.largest_files_in(&[root_s], 10, u64::MAX / 2, &|_, _| false);
+    assert!(huge.is_empty());
     // Final events.
     assert!(ev.trees.load(Ordering::Relaxed) >= 1);
     assert_eq!(ev.progress_done.load(Ordering::Relaxed), 1);

@@ -309,6 +309,17 @@ pub fn needs_admin(path: &Path) -> bool {
     owned_by_other || parent_locked
 }
 
+/// System Integrity Protection guards it (or the folder it's in): nobody can remove it, not even
+/// an administrator (`/Library/Updates`, `/System`, `/usr` …).
+pub fn sip_protected(path: &Path) -> bool {
+    const SF_RESTRICTED: u32 = 0x0008_0000;
+    let restricted = |p: &Path| {
+        use std::os::macos::fs::MetadataExt;
+        fs::symlink_metadata(p).map(|m| m.st_flags() & SF_RESTRICTED != 0).unwrap_or(false)
+    };
+    restricted(path) || path.parent().is_some_and(restricted)
+}
+
 /// String values from a plist dictionary.
 pub fn plist_dict(path: &Path) -> Option<plist::Dictionary> {
     plist::Value::from_file(path).ok()?.into_dictionary()

@@ -22,15 +22,15 @@ export const DropDock: React.FC = () => {
     <AnimatePresence>
       {dragging && (
         <motion.div
-          initial={{ y: 110, opacity: 0, x: '-50%' }}
+          initial={{ y: 24, opacity: 0, x: '-50%' }}
           animate={{ y: 0, opacity: 1, x: '-50%' }}
-          exit={{ y: 110, opacity: 0, x: '-50%' }}
+          exit={{ y: 24, opacity: 0, x: '-50%' }}
           transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-          className="fixed bottom-6 left-[calc(50%+38px)] z-[70] glass-strong rounded-[30px] flex items-center gap-2 p-2"
+          className="absolute bottom-4 left-1/2 z-[70] glass-strong rounded-[12px] flex items-center gap-1.5 p-1.5"
         >
-          <div className="px-4 flex flex-col">
-            <span className="text-[13px] muted truncate max-w-[180px]">{items.length === 1 ? items[0].title : `${items.length} items`}</span>
-            <span className="flex items-baseline gap-1"><span className="num text-[22px] font-semibold leading-tight">{t.value}</span><span className="num unit text-[14px]">{t.unit}</span></span>
+          <div className="px-3 flex flex-col">
+            <span className="text-[11px] muted truncate max-w-[160px]">{items.length === 1 ? items[0].title : `${items.length} items`}</span>
+            <span className="flex items-baseline gap-1"><span className="num text-[15px] font-semibold">{t.value}</span><span className="num unit text-[12px]">{t.unit}</span></span>
           </div>
           <Target icon={CheckCircle2} label="Select" onDrop={act((its) => st().setMany(its, true))} />
           <Target icon={Shield} label="Always keep" onDrop={act((its) => st().keep(its))} />
@@ -38,7 +38,7 @@ export const DropDock: React.FC = () => {
             icon={Trash2}
             label={allTrash ? 'Move to Trash' : 'Remove'}
             danger
-            disabled={permanent ? 'Emptying the Trash needs press and hold' : undefined}
+            disabled={permanent ? (items.filter((i) => i.permanent).every((i) => i.kind === 'session') ? 'Deleting Codex threads needs press and hold: select them and hold Delete' : 'Emptying the Trash needs press and hold') : undefined}
             onDrop={act((its) => st().remove(its))}
           />
         </motion.div>
@@ -57,17 +57,16 @@ const Target: React.FC<{ icon: LucideIcon; label: string; onDrop: () => void; da
       onDragLeave={() => setOver(false)}
       onDrop={(e) => { e.preventDefault(); setOver(false); if (!disabled) onDrop(); }}
       title={disabled}
-      className="relative flex flex-col items-center justify-center gap-1.5 w-[118px] h-[84px] rounded-[24px] transition-all"
+      className="relative flex flex-col items-center justify-center gap-1 w-[96px] h-[56px] rounded-[8px] transition-colors"
       style={{
         opacity: disabled ? 0.4 : 1,
         background: over ? `color-mix(in srgb, ${tone} 22%, transparent)` : 'var(--panel)',
         boxShadow: `inset 0 0 0 ${over ? 2 : 1}px ${over ? tone : 'var(--line)'}`,
-        transform: over ? 'scale(1.06)' : undefined,
         color: over ? tone : 'var(--text)',
       }}
     >
-      <I size={24} strokeWidth={1.7} />
-      <span className="text-[13px] font-medium">{label}</span>
+      <I size={18} strokeWidth={1.7} />
+      <span className="text-[11px] font-medium">{label}</span>
     </div>
   );
 };

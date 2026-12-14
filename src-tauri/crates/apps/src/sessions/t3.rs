@@ -188,7 +188,9 @@ pub fn find(env: &SessionEnv) -> Found {
                 paths,
                 kind,
                 busy,
+                left_behind: t.deleted.then(|| "Its thread was deleted in T3".to_string()),
                 warning,
+                ..Default::default()
             });
         }
     }
@@ -210,10 +212,9 @@ pub fn find(env: &SessionEnv) -> Found {
             paths: vec![f],
             kind,
             busy: None,
-            warning: Some(match warning {
-                Some(w) => format!("No T3 thread uses this folder · {}", w),
-                None => "No T3 thread uses this folder".into(),
-            }),
+            left_behind: Some("No T3 thread uses it".into()),
+            warning,
+            ..Default::default()
         });
     }
     // Attachments of threads T3 no longer knows.
@@ -225,6 +226,7 @@ pub fn find(env: &SessionEnv) -> Found {
             project_name: Some("Left behind".into()),
             paths: orphans,
             kind: "session",
+            left_behind: Some("Their threads are gone".into()),
             ..Default::default()
         });
     }
@@ -238,25 +240,104 @@ pub fn find(env: &SessionEnv) -> Found {
 
     let u = root.join("userdata");
     let keep = "Managed by T3 Code.";
-    found.shared = vec![
-        ("Chat history database".into(), u.join("statev2.sqlite"), false, "Every T3 thread's messages and events. Delete or archive threads in T3 Code to shrink it.".into()),
+    let db_why = match doctor(env) {
+        Some(d) if d.reclaimable > 0 => format!(
+            "Every T3 thread's messages and events. {} of it is unused space T3 can give back: quit T3 Code, then run `t3 doctor --fix` (it rewrites the whole database and can take an hour).",
+            crate::util::human(d.reclaimable)
+        ),
+        _ => "Every T3 thread's messages and events. Delete threads in T3 Code to shrink it.".into(),
+    };
+    let mut shared: Vec<(String, PathBuf, bool, String)> = vec![
+        ("Chat history database".into(), u.join("statev2.sqlite"), false, db_why),
         ("Chat database journal".into(), u.join("statev2.sqlite-wal"), false, keep.into()),
-        ("Old chat database (before T3's v2 migration)".into(), u.join("state.sqlite"), false, "T3 imported it into the new database. Remove it from T3's settings if it offers that.".into()),
+        ("Old chat database (before T3 0.1.0)".into(), u.join("state.sqlite"), true, "T3 keeps it only to roll back to a version before 0.1.0. In the Trash you can still put it back.".into()),
         ("Logs".into(), u.join("logs"), true, "T3 Code's trace logs. Regrow.".into()),
         ("Browser screenshots".into(), u.join("browser-artifacts"), true, "Screenshots taken by agents in T3's browser.".into()),
         ("Browser profile".into(), u.join("server-browser"), false, keep.into()),
-        ("Usage caches".into(), u.join("usage-scan-cache-v11.json"), true, "Rebuilt by T3 when needed.".into()),
-        ("Old usage cache".into(), u.join("usage-scan-cache-v9.json"), true, "Superseded by a newer cache version.".into()),
-        ("Old usage cache (v1)".into(), u.join("usage-scan-cache.json"), true, "Superseded by a newer cache version.".into()),
         ("Bundled tools".into(), root.join("tools"), false, "Tools T3 Code downloaded for its agents (Codex, Chrome, device tools).".into()),
     ];
+    // Usage caches: the newest version is T3's, older versions are superseded.
+    let mut caches: Vec<(u32, PathBuf)> = util::children(&u)
+        .into_iter()
+        .filter_map(|p| {
+            let n = name_of(&p);
+            let rest = n.strip_prefix("usage-scan-cache")?.strip_suffix(".json")?;
+            let v = if rest.is_empty() { 1 } else { rest.strip_prefix("-v")?.parse().ok()? };
+            Some((v, p))
+        })
+        .collect();
+    caches.sort();
+    if let Some((_, newest)) = caches.pop() {
+        shared.push(("Usage cache".into(), newest, true, "Rebuilt by T3 when needed.".into()));
+    }
+    for (v, p) in caches {
+        shared.push((format!("Old usage cache (v{v})"), p, true, "Superseded by a newer cache version.".into()));
+    }
+    found.shared = shared;
     found
+}
+
+/// What `t3 doctor --dry-run` reports about T3's database (read-only; it changes nothing).
+#[derive(Debug, Default, PartialEq)]
+pub struct Doctor {
+    pub size: u64,
+    pub reclaimable: u64,
+}
+
+/// T3's own launcher, when installed.
+pub fn t3_bin(env: &SessionEnv) -> Option<PathBuf> {
+    let p = env.home.join(".t3/bin/t3");
+    p.is_file().then_some(p)
+}
+
+fn doctor(env: &SessionEnv) -> Option<Doctor> {
+    if !env.git {
+        return None; // fixtures: no external programs
+    }
+    let bin = t3_bin(env)?;
+    let (out, _) = util::run(&bin.to_string_lossy(), &["doctor", "--dry-run"], std::time::Duration::from_secs(20))?;
+    parse_doctor(&out)
+}
+
+/// "Database: 7.95 GiB, 1.75 GiB reclaimable." → sizes in bytes.
+pub fn parse_doctor(text: &str) -> Option<Doctor> {
+    let line = text.lines().find(|l| l.trim_start().starts_with("Database:"))?;
+    let rest = line.trim_start().strip_prefix("Database:")?.trim().trim_end_matches('.');
+    let mut parts = rest.split(',');
+    let size = parse_size(parts.next()?)?;
+    let reclaimable = parts.next().and_then(|p| parse_size(p.trim().strip_suffix("reclaimable")?.trim())).unwrap_or(0);
+    Some(Doctor { size, reclaimable })
+}
+
+fn parse_size(s: &str) -> Option<u64> {
+    let mut it = s.split_whitespace();
+    let n: f64 = it.next()?.parse().ok()?;
+    let mul = match it.next()? {
+        "B" | "bytes" => 1.0,
+        "KiB" => 1024.0,
+        "MiB" => 1024f64.powi(2),
+        "GiB" => 1024f64.powi(3),
+        "TiB" => 1024f64.powi(4),
+        "KB" | "kB" => 1e3,
+        "MB" => 1e6,
+        "GB" => 1e9,
+        _ => return None,
+    };
+    Some((n * mul) as u64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn reads_doctor_report() {
+        let d = parse_doctor("Database: 7.95 GiB, 1.75 GiB reclaimable.\nDatabase from before 0.1.0: 909.6 MiB, kept for rolling back.\n").unwrap();
+        assert_eq!(d.size, (7.95 * 1024f64.powi(3)) as u64);
+        assert_eq!(d.reclaimable, (1.75 * 1024f64.powi(3)) as u64);
+        assert_eq!(parse_doctor("nothing"), None);
+    }
 
     #[test]
     fn threads_folders_attachments_and_orphans() {
@@ -297,7 +378,7 @@ mod tests {
         assert_eq!(main.started, parse_time("2026-11-01T10:00:00Z"));
         assert!(!f.sessions.iter().any(|s| s.id.starts_with("thread:")));
         let o = f.sessions.iter().find(|s| s.paths == vec![orphan.clone()]).unwrap();
-        assert!(o.warning.as_deref().unwrap().contains("No T3 thread"));
+        assert!(o.left_behind.as_deref().unwrap().contains("No T3 thread"));
         assert!(f.sessions.iter().any(|s| s.id == "t3:orphan-attachments"));
 
         let tool = super::super::inventory(&env).into_iter().find(|t| t.tool == "t3code").unwrap();

@@ -59,6 +59,11 @@ pub struct Raw {
     pub kind: &'static str,
     pub busy: Option<String>,
     pub warning: Option<String>,
+    /// The tool deletes it natively (label shown, e.g. "Deleted in Codex"); see `delete`.
+    pub native: Option<String>,
+    /// Bytes it holds inside the tool's shared database.
+    pub db_bytes: u64,
+    pub left_behind: Option<String>,
 }
 
 /// What an adapter returns.
@@ -68,6 +73,8 @@ pub struct Found {
     pub sessions: Vec<Raw>,
     /// Named shared pieces: (label, path, removable, why).
     pub shared: Vec<(String, PathBuf, bool, String)>,
+    /// The shared piece (by label) that holds sessions' `db_bytes`.
+    pub db_label: Option<String>,
 }
 
 /// Tools with something on disk, largest first.
@@ -107,7 +114,8 @@ fn build(env: &SessionEnv, tool: &str, name: &str, icon: &str, mut found: Found,
     for r in found.sessions.iter_mut() {
         r.paths.retain(|p| util::exists(p) && !guard::never_delete(&env.home, p) && claimed.insert(p.clone(), ()).is_none());
     }
-    found.sessions.retain(|r| !r.paths.is_empty());
+    // A natively deleted session may have nothing but its database rows left.
+    found.sessions.retain(|r| !r.paths.is_empty() || (r.native.is_some() && r.db_bytes > 0));
 
     let measured: Vec<(Raw, Usage)> = found
         .sessions
@@ -130,23 +138,31 @@ fn build(env: &SessionEnv, tool: &str, name: &str, icon: &str, mut found: Found,
     // Group by project.
     let mut projects: BTreeMap<String, AgentProject> = BTreeMap::new();
     let mut session_bytes = 0u64;
+    let mut db_total = 0u64;
     for (r, u) in measured {
-        session_bytes += u.bytes;
+        let bytes = u.bytes + r.db_bytes;
+        session_bytes += bytes;
+        db_total += r.db_bytes;
         let (key, pname, ppath) = project_of(env, &r, names);
         let last = max_opt(r.last_used, u.newest);
-        let p = projects.entry(key).or_insert_with(|| AgentProject { name: pname, path: ppath, bytes: 0, last_used: None, sessions: vec![] });
-        p.bytes += u.bytes;
+        let missing = ppath.as_deref().is_some_and(|p| p.starts_with(&s(&env.home)) && !util::exists(Path::new(p)));
+        let p = projects.entry(key).or_insert_with(|| AgentProject { name: pname, path: ppath, bytes: 0, last_used: None, sessions: vec![], missing });
+        p.bytes += bytes;
         p.last_used = max_opt(p.last_used, last);
+        let left_behind = r.left_behind.or_else(|| p.missing.then(|| "Its project folder is gone".to_string()));
         p.sessions.push(AgentSession {
             id: r.id,
             title: r.title,
-            bytes: u.bytes,
+            bytes,
             started: r.started,
             last_used: last,
             paths: r.paths.iter().map(|p| s(p)).collect(),
             kind: r.kind.to_string(),
             busy: r.busy,
             warning: r.warning,
+            native: r.native,
+            db_bytes: r.db_bytes,
+            left_behind,
         });
     }
     let mut projects: Vec<AgentProject> = projects.into_values().collect();
@@ -167,6 +183,12 @@ fn build(env: &SessionEnv, tool: &str, name: &str, icon: &str, mut found: Found,
             why: why.clone(),
         })
         .collect();
+    // Sessions' rows inside a shared database are counted with the sessions, not twice.
+    if db_total > 0 {
+        if let Some(db) = shared.iter_mut().find(|x| Some(&x.label) == found.db_label.as_ref()) {
+            db.bytes = db.bytes.saturating_sub(db_total);
+        }
+    }
     let shared_sum: u64 = shared.iter().map(|x| x.bytes).sum();
     let total = roots_total + outside;
     let rest = total.saturating_sub(session_bytes + shared_sum);
@@ -261,6 +283,7 @@ mod tests {
                 Raw { id: "gone".into(), paths: vec![root.join("nope")], kind: "session", ..Default::default() },
             ],
             shared: vec![("Database".into(), root.join("big.db"), false, "x".into())],
+            db_label: None,
         };
         let t = build(&env, "x", "X", "x", found, &t3::Names::default());
         assert_eq!(t.projects.len(), 1);

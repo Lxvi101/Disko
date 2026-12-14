@@ -60,7 +60,7 @@ const Bubble: React.FC<{ node: MapNode; x: number; y: number; r: number; index: 
   const s = splitBytes(node.bytes);
   const pickable = node.kind === 'dir' || node.kind === 'file';
   const selectable = pickable && !node.protected;
-  const icon = Math.min(64, Math.max(16, r * 0.42));
+  const icon = Math.min(32, Math.max(16, r * 0.28));
   return (
     <motion.div
       layout={false}
@@ -93,12 +93,12 @@ const Bubble: React.FC<{ node: MapNode; x: number; y: number; r: number; index: 
             {r > 16 && <NodeIcon node={node} size={icon} />}
           </span>
           {r > 46 && (
-            <span className="relative font-medium truncate px-3 mt-1.5" style={{ maxWidth: r * 1.6, fontSize: Math.min(16, Math.max(12, r * 0.15)), color: 'var(--text)' }}>
+            <span className="relative font-medium truncate px-3 mt-1.5" style={{ maxWidth: r * 1.6, fontSize: Math.min(13, Math.max(11, r * 0.12)), color: 'var(--text)' }}>
               {node.name}
             </span>
           )}
           {r > 32 && (
-            <span className="relative num font-semibold" style={{ fontSize: Math.min(22, Math.max(12, r * 0.17)), color: 'var(--text)', opacity: 0.86 }}>
+            <span className="relative num" style={{ fontSize: Math.min(15, Math.max(11, r * 0.12)), color: 'var(--text)', opacity: 0.7 }}>
               {s.value} {s.unit}
             </span>
           )}

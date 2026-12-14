@@ -7,9 +7,13 @@
 //! - [`sessions()`] → `Vec<AgentTool>` (largest first)
 //! - [`storage()`] → `Option<AppStorage>`: one app's full storage inventory (every simulator,
 //!   runtime, cache …) as findings the user picks from; [`storage::recheck`] before removing
+//! - [`cloud::places()`] → `Vec<CloudPlace>`: iCloud Drive, Google Drive & co., Photos, with what's local
+//! - [`launchers::games()`] → `Vec<Game>`: Steam games and CrossOver bottles
 //! - [`size::invalidate`] after removals made elsewhere (sizes are cached for 5 minutes)
 
 pub mod apps;
+pub mod cloud;
+pub mod launchers;
 pub mod sessions;
 pub mod size;
 pub mod storage;

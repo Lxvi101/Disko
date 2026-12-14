@@ -101,11 +101,23 @@ fn running_sessions(root: &Path) -> HashMap<String, String> {
         let Ok(t) = std::fs::read_to_string(&p) else { continue };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else { continue };
         let (Some(pid), Some(id)) = (v["pid"].as_i64(), v["sessionId"].as_str()) else { continue };
-        if util::pid_alive(pid as i32) {
+        // A reused pid isn't Claude: the process must still be Claude Code (or node running it).
+        if util::pid_alive(pid as i32) && is_claude(pid) {
             out.insert(id.to_string(), "Running now".to_string());
         }
     }
     out
+}
+
+fn is_claude(pid: i64) -> bool {
+    match util::run("/bin/ps", &["-o", "comm=", "-p", &pid.to_string()], std::time::Duration::from_secs(3)) {
+        Some((out, _)) => {
+            let c = out.trim().to_ascii_lowercase();
+            // Unknown (ps failed or printed nothing): assume it's running, to be safe.
+            c.is_empty() || c.contains("claude") || c.ends_with("node") || c.contains("bun")
+        }
+        None => true,
+    }
 }
 
 pub fn find(env: &SessionEnv, names: &Names) -> Found {
@@ -117,7 +129,7 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
     let running = running_sessions(&root);
     // Per-session files kept outside projects/, indexed by session id.
     let mut extra: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for (dir, strip) in [("file-history", ""), ("debug", ".txt"), ("session-env", ""), ("tasks", ""), ("todos", "")] {
+    for (dir, strip) in [("file-history", ""), ("debug", ".txt"), ("session-env", ""), ("tasks", ""), ("todos", ""), ("image-cache", ""), ("uploads", ""), ("dev-mods", "")] {
         for p in util::children(&root.join(dir)) {
             let n = name_of(&p);
             let id = if dir == "todos" { n.get(..36).unwrap_or("").to_string() } else { n.strip_suffix(strip).unwrap_or(&n).to_string() };
@@ -134,8 +146,20 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
             let mut raws = Vec::new();
             let mut cwd: Option<String> = None;
             let entries = util::children(pd);
+            // Transcripts Claude set aside (`<id>.orphaned-<t>.jsonl`, `<id>.jsonl.superseded-<t>`)
+            // belong to their session.
+            let mut aside: HashMap<String, Vec<PathBuf>> = HashMap::new();
             for p in &entries {
                 let n = name_of(p);
+                if n.len() > 36 && (n.contains(".orphaned-") || n.contains(".jsonl.superseded-")) {
+                    aside.entry(n[..36].to_string()).or_default().push(p.clone());
+                }
+            }
+            for p in &entries {
+                let n = name_of(p);
+                if n.contains(".orphaned-") {
+                    continue;
+                }
                 let Some(id) = n.strip_suffix(".jsonl") else { continue };
                 let meta = read_meta(p);
                 if cwd.is_none() {
@@ -146,6 +170,7 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
                 if dir.is_dir() {
                     paths.push(dir);
                 }
+                paths.extend(aside.remove(id).unwrap_or_default());
                 raws.push(Raw {
                     id: id.to_string(),
                     title: meta.title,
@@ -161,7 +186,7 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
             for p in &entries {
                 let n = name_of(p);
                 if n.len() == 36 && p.is_dir() && !pd.join(format!("{}.jsonl", n)).exists() {
-                    raws.push(Raw { id: n.clone(), title: None, paths: vec![p.clone()], kind: "session", ..Default::default() });
+                    raws.push(Raw { id: n.clone(), title: None, paths: vec![p.clone()], kind: "session", left_behind: Some("Its transcript is gone".into()), ..Default::default() });
                 }
             }
             (raws, cwd)
@@ -195,6 +220,7 @@ pub fn find(env: &SessionEnv, names: &Names) -> Found {
             project_name: Some("Left behind".into()),
             paths: leftovers,
             kind: "session",
+            left_behind: Some("Their transcripts are gone".into()),
             ..Default::default()
         });
     }

@@ -23,7 +23,7 @@ fn tool(name: &str, description: &str, props: Value, required: &[&str], read_onl
     })
 }
 
-const CATS: &str = "build, cache, packages, developer, leftovers, old-versions, installers, logs, agent-data, containers, extras, forgotten, trash";
+const CATS: &str = "build, cache, packages, developer, leftovers, old-versions, installers, logs, agent-data, containers, extras, forgotten, trash, temp";
 
 pub fn definitions() -> Value {
     let cat = json!({ "type": "string", "description": format!("One of: {}", CATS) });

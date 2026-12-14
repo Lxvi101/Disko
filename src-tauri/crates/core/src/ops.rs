@@ -191,6 +191,84 @@ pub fn put_back(trashed: &Path, original: &Path) -> Result<(), String> {
     fs::rename(trashed, original).map_err(|e| e.to_string())
 }
 
+/// `SF_DATALESS` from <sys/stat.h>: the file's content lives only in the cloud.
+pub const SF_DATALESS: u32 = 0x4000_0000;
+
+/// Is `path` something Disko may offload: strictly inside iCloud Drive (`~/Library/Mobile
+/// Documents/<container>/…`) or a cloud provider's folder (`~/Library/CloudStorage/<account>/…`),
+/// also after resolving symlinks. The provider folders themselves are not offloadable.
+pub fn offloadable(path: &Path) -> bool {
+    use std::path::Component;
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        return false;
+    }
+    let h = crate::paths::home();
+    let roots = [h.join("Library/Mobile Documents"), h.join("Library/CloudStorage")];
+    let inside = |p: &Path| roots.iter().any(|r| p.strip_prefix(r).map(|rest| rest.components().count() >= 1).unwrap_or(false));
+    let real = crate::paths::resolved(path);
+    inside(path) && real.as_deref().map(inside).unwrap_or(false)
+}
+
+/// Remove the local copy of a cloud file or folder; it stays in the cloud and downloads again
+/// when opened. Nothing is deleted. Returns how many files were offloaded; errors per file.
+/// Files not uploaded yet are refused by the provider and stay.
+pub fn offload(path: &Path) -> Result<(u64, Vec<(String, String)>), String> {
+    if !offloadable(path) {
+        return Err(format!("{} isn't in iCloud Drive or a cloud folder.", path.display()));
+    }
+    let m = fs::symlink_metadata(path).map_err(|_| "Already gone.".to_string())?;
+    if m.file_type().is_symlink() {
+        return Err("That's a link; offload what it points to.".into());
+    }
+    // The whole item first (one request for a folder), then every file still local.
+    let _ = evict_native(path);
+    let mut done = 0u64;
+    let mut failed = Vec::new();
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if m.file_type().is_symlink() || dataless(&m) {
+            continue;
+        }
+        if m.is_dir() {
+            stack.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        } else if m.blocks() > 0 {
+            match evict_native(&p) {
+                Ok(()) => done += 1,
+                Err(e) => failed.push((p.to_string_lossy().to_string(), e)),
+            }
+        } else {
+            done += 1;
+        }
+    }
+    Ok((done, failed))
+}
+
+fn dataless(m: &fs::Metadata) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt as _;
+        m.st_flags() & SF_DATALESS != 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = m;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn evict_native(path: &Path) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    NSFileManager::defaultManager().evictUbiquitousItemAtURL_error(&url).map_err(|e| e.localizedDescription().to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn evict_native(_path: &Path) -> Result<(), String> {
+    Err("Offloading is only supported on macOS".into())
+}
+
 /// Run a tool's own cleanup command. Returns combined output on failure.
 pub fn run_command(argv: &[String]) -> Result<(), String> {
     let (prog, args) = argv.split_first().ok_or("Empty command")?;
@@ -260,6 +338,20 @@ mod tests {
         delete(&dir.join("a")).unwrap();
         assert!(!dir.join("a").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offload_only_inside_cloud_folders() {
+        let h = crate::paths::home();
+        assert!(!offloadable(&h.join("Documents/a.mov")));
+        assert!(!offloadable(&h.join("Library/Mobile Documents")));
+        assert!(!offloadable(&h.join("Library/CloudStorage")));
+        assert!(!offloadable(&h.join("Library/CloudStorage/../Caches/x")));
+        assert!(!offloadable(Path::new("relative/x")));
+        if h.join("Library/Mobile Documents").is_dir() {
+            assert!(offloadable(&h.join("Library/Mobile Documents/com~apple~CloudDocs")));
+        }
+        assert!(offload(&h.join("Documents/x")).is_err());
     }
 
     #[test]
