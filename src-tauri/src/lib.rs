@@ -335,7 +335,47 @@ pub fn is_cli(argv0: &str, args: &[String]) -> bool {
     if args.first().map(|a| matches!(a.as_str(), "--mcp" | "--bench" | "--json")).unwrap_or(false) || args.iter().any(|a| a == "--mcp") {
         return false;
     }
-    name == "disko" || args.first().map(|a| cli::COMMANDS.contains(&a.as_str())).unwrap_or(false)
+    // A command word always means the CLI (`…/Disko.app/Contents/MacOS/disko status` works too).
+    // Without one, only the `disko` link is the CLI: the app's own executable is also called
+    // `disko`, and Finder, `open` and `tauri dev` start that real file, never a symlink.
+    args.first().map(|a| cli::COMMANDS.contains(&a.as_str())).unwrap_or(false) || name == "disko" && via_link(argv0)
+}
+
+/// Whether `argv0` (as the shell passed it: a path, or a bare name found on PATH) is a symlink.
+fn via_link(argv0: &str) -> bool {
+    let path = if argv0.contains('/') {
+        Some(std::path::PathBuf::from(argv0))
+    } else {
+        std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(argv0)).find(|c| std::fs::symlink_metadata(c).is_ok()))
+    };
+    path.and_then(|p| std::fs::symlink_metadata(p).ok()).map(|m| m.file_type().is_symlink()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::is_cli;
+
+    #[test]
+    fn the_app_bundle_starts_the_window() {
+        // Finder and `open` start the bundle's real executable with no arguments.
+        assert!(!is_cli("/Applications/Disko.app/Contents/MacOS/disko", &[]));
+        assert!(!is_cli("/Users/x/Disko/src-tauri/target/debug/disko", &[]));
+        assert!(!is_cli("/Applications/Disko.app/Contents/MacOS/disko", &["--mcp".into()]));
+    }
+
+    #[test]
+    fn the_link_and_command_words_start_the_cli() {
+        let dir = std::env::temp_dir().join(format!("disko-launch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real-disko");
+        std::fs::write(&real, b"").unwrap();
+        let link = dir.join("disko");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(is_cli(&link.to_string_lossy(), &[]));
+        assert!(is_cli("/Applications/Disko.app/Contents/MacOS/disko", &["status".into()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 pub fn run() {

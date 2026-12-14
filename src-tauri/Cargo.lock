@@ -686,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "disko"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "disko-apps",
  "disko-clutter",
