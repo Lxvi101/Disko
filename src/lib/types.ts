@@ -54,7 +54,7 @@ export interface TreeNode {
 }
 
 export interface HiddenSpace {
-  /** "snapshots" | "system" | "vm" | "unreadable" | "purgeable" | "other" */
+  /** "snapshots" | "system" | "vm" | "unreadable" | "purgeable" | "held" | "other" */
   kind: string;
   label: string;
   bytes: number;

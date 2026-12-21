@@ -215,7 +215,7 @@ pub struct VolumeInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HiddenSpace {
-    /// "snapshots" | "system" | "vm" | "unreadable" | "purgeable" | "other"
+    /// "snapshots" | "system" | "vm" | "unreadable" | "purgeable" | "held" | "other"
     pub kind: String,
     pub label: String,
     pub bytes: u64,

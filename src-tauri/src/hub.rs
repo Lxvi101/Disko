@@ -872,7 +872,7 @@ impl Hub {
         // reporting space nobody can see.
         let gained = disko_engine::free_space().saturating_sub(free_before);
         if result.freed > 100_000_000 && gained < result.freed / 2 && self.engine.has_snapshots() {
-            result.notes.push("A Time Machine snapshot still holds this space. macOS gives it back by itself, within a day or when the disk fills up.".into());
+            result.notes.push("A Time Machine snapshot still holds this space. macOS gives it back by itself: when a running backup finishes, within a day, or when the disk fills up.".into());
         }
         disko_apps::size::invalidate(None);
         result
