@@ -49,6 +49,7 @@ const Disk: React.FC = () => {
   const p = useStore((s) => s.progress);
   const trash = useStore((s) => trashBytes(s.findings));
   const pickTrash = useStore((s) => s.pickTrash);
+  const removing = useStore((s) => s.busyRemoving);
   const go = useStore((s) => s.go);
   const scanning = !!p && p.phase !== 'done' && p.phase !== 'none';
   if (!volume) return <div className="mx-2 h-[30px] rounded shimmer" />;
@@ -87,6 +88,11 @@ const Disk: React.FC = () => {
           </button>
         </Tip>
       </div>
+      {removing && (
+        <div className="flex items-center gap-1.5 mt-[3px] text-[11px] num" style={{ color: 'var(--accent-text)' }} role="status">
+          <span className="w-1.5 h-1.5 rounded-full" style={{ background: 'var(--accent-text)', animation: 'breathe 1.6s ease-in-out infinite' }} /> Deleting…
+        </div>
+      )}
       {trash > 0 && (
         <Tip content="Uses space until you empty it" side="top" className="block">
           <button className="flex items-center gap-1.5 mt-[3px] text-[11px] dim num" onClick={pickTrash}>

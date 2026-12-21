@@ -736,6 +736,7 @@ impl Hub {
     /// paths (always to the Trash). The tree and findings update before this returns.
     pub fn clean(&self, ids: &[String], trash_ids: &[String], paths: &[String]) -> CleanResult {
         let _cleanup = self.cleanup.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _live = self.live_volume();
         let storage_ids: HashSet<String>;
         let mut findings: Vec<Finding> = {
             let map = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -886,6 +887,27 @@ impl Hub {
             self.drop_findings(&old);
         }
         self.upsert(found);
+    }
+
+    /// Send the free space every second until dropped: a big package store takes minutes to delete.
+    fn live_volume(&self) -> impl Drop {
+        struct Live(Option<std::sync::mpsc::Sender<()>>, Option<std::thread::JoinHandle<()>>);
+        impl Drop for Live {
+            fn drop(&mut self) {
+                self.0.take();
+                if let Some(t) = self.1.take() {
+                    let _ = t.join();
+                }
+            }
+        }
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let (engine, emit) = (self.engine.clone(), self.emit.clone());
+        let thread = std::thread::Builder::new().name("disko-live-volume".into()).spawn(move || {
+            while stopped.recv_timeout(Duration::from_secs(1)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                emit("volume", json!(engine.volume()));
+            }
+        });
+        Live(Some(stop), thread.ok())
     }
 
     /// Reflect a removal everywhere, immediately.
