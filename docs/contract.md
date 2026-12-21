@@ -46,6 +46,10 @@ full disk), settings/memory in `~/Library/Application Support/app.disko`. Nothin
   ~15 s) or that were refused (until the next scan). Paths System Integrity Protection guards
   are never findings. When two findings cover the same space, only one is listed (Disko's own
   rule over a learned/community one; the containing one over the nested one).
+- Free space is always the real number (`volume`); the UI never adds an estimate to it. `CleanResult.freed` and
+  `Finding.bytes` leave out blocks shared with copies elsewhere (`core::reclaim`); `shared` has those.
+- Moving to the Trash frees nothing. What Disko trashed is remembered (`core::trashlog`), so it can be
+  shown and emptied without Full Disk Access.
 - Agents (MCP) never delete permanently: findings go to the Trash or run the owning tool's command.
   Rules from agents and the community pack are always `Review` and never run in routines.
 - After any removal the engine drops those paths from its tree immediately and the UI updates

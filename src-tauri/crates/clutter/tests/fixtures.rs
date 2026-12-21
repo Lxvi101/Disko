@@ -332,6 +332,7 @@ fn fake(rule: &str, paths: Vec<PathBuf>, safety: Safety, action: Action) -> Find
         icon: "box".into(),
         paths,
         bytes: 0,
+        shared: 0,
         last_used: None,
         safety,
         action,
@@ -648,4 +649,44 @@ fn temp_leftovers_old_mine_and_unused() {
     assert!(item("build-cache").expect("busy folder").busy.is_some());
     let small = found.iter().find(|f| f.rule == "temp.small").expect("small group");
     assert_eq!(small.paths.len(), 3);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn freed_leaves_out_what_copies_still_use() {
+    let fx = Fx::new("clones");
+    let orig = fx.file("keep/data.bin", 6 * MB);
+    let copy = fx.dir("app/node_modules");
+    assert!(std::process::Command::new("/bin/cp").arg("-c").arg(&orig).arg(copy.join("data.bin")).status().unwrap().success());
+    let own = fx.file("app/node_modules/own.bin", 2 * MB);
+    let c = fx.clutter(vec![], vec![], vec![]);
+    let r = c.clean(&[fake("t.clone", vec![copy.clone()], Safety::Safe, Action::Delete)], &|_| false, &mut |_, _, _| {});
+    assert!(!own.exists() && orig.exists());
+    let mb = MB as u64;
+    assert!(r.freed >= 2 * mb && r.freed < 3 * mb, "{r:?}");
+    assert!(r.shared >= 6 * mb && r.shared < 7 * mb, "{r:?}");
+}
+
+/// Without Full Disk Access the Trash can't be listed (here: no read permission). What Disko put
+/// there is still found and can be emptied, and nothing else is touched.
+#[test]
+fn trash_disko_filled_can_be_emptied_without_full_disk_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new("trashlog");
+    let ours = fx.file(".Trash/ours.bin", 2 * MB);
+    let theirs = fx.file(".Trash/theirs.bin", MB);
+    let trashed = disko_core::Trashed { from: "/x/ours.bin".into(), to: ours.to_string_lossy().into(), bytes: 0 };
+    disko_core::trashlog::record(&fx.home, &[trashed]);
+    let mode = |m| fs::set_permissions(fx.home.join(".Trash"), fs::Permissions::from_mode(m)).unwrap();
+    mode(0o300);
+    let c = fx.clutter(vec![], vec![], vec![]);
+    let found = probes::system::trash(&c);
+    let paths = found.iter().flat_map(|f| f.paths.clone()).collect::<Vec<_>>();
+    let r = c.clean(&found, &|_| false, &mut |_, _, _| {});
+    let left = probes::system::trash(&c).len();
+    mode(0o700);
+    assert_eq!(paths, vec![ours.to_string_lossy().to_string()]);
+    assert!(!ours.exists() && theirs.exists());
+    assert!(r.freed >= 2 * MB as u64 && r.failed.is_empty() && r.skipped.is_empty(), "{r:?}");
+    assert_eq!(left, 0);
 }

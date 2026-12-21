@@ -24,7 +24,10 @@ export interface Finding {
   detail?: string;
   icon: string;
   paths: string[];
+  /** What removing it gives back. */
   bytes: number;
+  /** Shows in Finder too, but copies elsewhere share it (APFS clones, hard links): it wouldn't come back. */
+  shared?: number;
   last_used?: number;
   safety: Safety;
   action: Action;
@@ -83,7 +86,10 @@ export interface Trashed { from: string; to: string; bytes: number }
 export interface CleanFailure { path: string; error: string }
 
 export interface CleanResult {
+  /** Bytes the disk really got back. */
   freed: number;
+  /** Removed, but still in use by copies elsewhere. */
+  shared?: number;
   removed: string[];
   trashed: Trashed[];
   failed: CleanFailure[];

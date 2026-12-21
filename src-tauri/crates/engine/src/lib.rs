@@ -64,7 +64,6 @@
 //! "must scan subdirs" for the root, snapshot older than `max_snapshot_age`) the engine reports it
 //! through `needs_scan()` / `EngineEvent::NeedsScan` and the app runs the one full scan.
 
-mod bulk;
 mod ffi;
 mod snapshot;
 mod tree;
@@ -72,10 +71,8 @@ mod volume;
 mod walk;
 mod watch;
 
-#[cfg(test)]
-mod testutil;
 
-use disko_core::{Category, Matched, ScanProgress, TreeNode, VolumeInfo, WalkMatcher};
+use disko_core::{bulk, Category, Matched, ScanProgress, TreeNode, VolumeInfo, WalkMatcher};
 use std::collections::{BTreeSet, BinaryHeap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -84,6 +81,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tree::*;
 use walk::{Job, Scope, Stats, Walk};
+
+/// Free bytes on the user's disk right now.
+pub fn free_space() -> u64 {
+    volume::statfs("/System/Volumes/Data").or_else(|| volume::statfs("/")).map(|(_, free, _)| free).unwrap_or(0)
+}
 
 pub use walk::has_full_disk_access;
 pub use watch::{debug_current_event_id, debug_raw_events, WatchHandle};
@@ -396,7 +398,11 @@ impl Engine {
             list_ms: stats.list_ns.load(Ordering::Relaxed) / 1_000_000,
             lock_wait_ms: stats.lock_wait_ns.load(Ordering::Relaxed) / 1_000_000,
         };
-        *self.current.write().unwrap_or_else(std::sync::PoisonError::into_inner) = t;
+        {
+            // Not while a refresh runs: it holds indexes into the tree this replaces.
+            let _refresh = self.refresh_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *self.current.write().unwrap_or_else(std::sync::PoisonError::into_inner) = t;
+        }
         *self.building.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         self.resumable.store(true, Ordering::Relaxed);
         let q = self.queued.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -549,6 +555,12 @@ impl Engine {
         let apfs = self.vcache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).apfs(&scope.root_str);
         let (scanned, unreadable) = self.with_view(|t| (t.bytes[0], count_unreadable(t))).unwrap_or((0, 0));
         volume::info(&scope.root_str, &apfs, scanned, unreadable, scope.fda)
+    }
+
+    /// Whether local snapshots exist on the volume (cached like the rest of its description).
+    pub fn has_snapshots(&self) -> bool {
+        let root = self.scope().root_str.clone();
+        self.vcache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).apfs(&root).snapshots > 0
     }
 
     /// Approximate heap held by the trees.

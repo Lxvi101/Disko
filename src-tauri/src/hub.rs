@@ -57,6 +57,38 @@ struct Pending {
     changed: BTreeSet<String>,
 }
 
+/// A measured finding: its allocated size when measured, and how much of that is shared with copies
+/// elsewhere, so removing it wouldn't give it back.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+struct Measured {
+    shown: u64,
+    shared: u64,
+    /// Unix seconds.
+    at: i64,
+}
+
+impl Measured {
+    /// Whether to measure a finding that now shows `shown` again.
+    fn stale(&self, shown: u64, now: i64) -> bool {
+        let age = now - self.at;
+        // A folder that keeps changing (a build running) at most every 10 minutes; any other once a
+        // day, as copies elsewhere come and go.
+        !(0..86_400).contains(&age) || self.shown != shown && age > 600
+    }
+}
+
+/// Measurements outlive the process: every `disko` command and agent session would do them again.
+fn measured_file() -> std::path::PathBuf {
+    disko_core::paths::cache_dir().join("measured.json")
+}
+
+fn load_measured() -> HashMap<String, Measured> {
+    std::fs::read(measured_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Smaller findings aren't worth measuring.
+const MEASURE_MIN: u64 = 10_000_000;
+
 pub struct Hub {
     pub engine: Arc<Engine>,
     matchers: Arc<Matchers>,
@@ -72,6 +104,10 @@ pub struct Hub {
     /// Items of app storage pages (`app_storage`), so `clean` can remove them by id. Not clutter:
     /// never listed, never in routines.
     storage: RwLock<BTreeMap<String, Finding>>,
+    /// What findings really give back (`disko_core::reclaim`), by finding id.
+    measured: Mutex<HashMap<String, Measured>>,
+    /// Findings to measure (again).
+    unmeasured: Mutex<BTreeSet<String>>,
     cleanup: Mutex<()>,
     emit: Emit,
     pending: Mutex<Pending>,
@@ -110,6 +146,8 @@ impl Hub {
             shadowed: Mutex::new(HashSet::new()),
             blocked: Mutex::new(HashMap::new()),
             storage: RwLock::new(BTreeMap::new()),
+            measured: Mutex::new(load_measured()),
+            unmeasured: Mutex::new(BTreeSet::new()),
             cleanup: Mutex::new(()),
             emit,
             pending: Mutex::new(Pending::default()),
@@ -123,6 +161,7 @@ impl Hub {
             headless,
         });
         hub.spawn_flusher();
+        hub.spawn_measurer();
         hub
     }
 
@@ -142,6 +181,88 @@ impl Hub {
                 hub.flush();
             })
             .ok();
+    }
+
+    /// Work out what findings really give back, one at a time in the background: the scan is fast
+    /// because it doesn't look at how files share their blocks.
+    fn spawn_measurer(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("disko-measure".into())
+            .spawn(move || {
+                // Never in the way of anything else.
+                #[cfg(target_os = "macos")]
+                unsafe {
+                    libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+                }
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let Some(hub) = weak.upgrade() else { return };
+                    hub.measure_pending(1);
+                }
+            })
+            .ok();
+    }
+
+    /// `threads`: more than one only when someone waits for the answer.
+    pub fn measure_pending(&self, threads: usize) {
+        let ids: Vec<String> = std::mem::take(&mut *self.unmeasured.lock().unwrap_or_else(std::sync::PoisonError::into_inner)).into_iter().collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 1..threads.min(ids.len()) {
+                s.spawn(|| self.measure_from(&ids, &next));
+            }
+            self.measure_from(&ids, &next);
+        });
+        if !ids.is_empty() {
+            self.save_measured();
+        }
+    }
+
+    fn save_measured(&self) {
+        let now = disko_memory::now();
+        let json = {
+            let mut m = self.measured.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            m.retain(|_, x| now - x.at < 7 * 86_400);
+            serde_json::to_vec(&*m)
+        };
+        // Written aside and renamed: the app and agents' processes share it.
+        let (to, tmp) = (measured_file(), measured_file().with_extension(format!("{}.tmp", std::process::id())));
+        if json.is_ok_and(|j| std::fs::write(&tmp, j).is_ok()) {
+            let _ = std::fs::rename(&tmp, to);
+        }
+    }
+
+    fn measure_from(&self, ids: &[String], next: &std::sync::atomic::AtomicUsize) {
+        while let Some(id) = ids.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let Some(f) = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned() else { continue };
+            let r = disko_core::reclaim::Reclaim::of(&f.paths);
+            let shown = f.bytes + f.shared;
+            // Only what was seen to be shared, and never below what goes for sure: folders can be
+            // unreadable, and some rules count less than their folders hold.
+            let shared = shown.saturating_sub(r.bytes()).min(r.shown().saturating_sub(r.bytes()));
+            self.measured.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.clone(), Measured { shown, shared, at: disko_memory::now() });
+            // It may have changed meanwhile; `upsert` applies the measurement to the current one.
+            let now = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned();
+            if let Some(now) = now.filter(|n| n.shared != shared) {
+                self.upsert(vec![now]);
+            }
+        }
+    }
+
+    /// `bytes` becomes what removing the finding gives back, `shared` the rest.
+    fn apply_measured(&self, f: &mut Finding) {
+        if f.paths.is_empty() || matches!(f.action, Action::Inspect | Action::Evict | Action::ClearDownloads) {
+            return;
+        }
+        let shown = f.bytes + f.shared;
+        let known = self.measured.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&f.id).copied();
+        if shown >= MEASURE_MIN && known.is_none_or(|m| m.stale(shown, disko_memory::now())) {
+            self.unmeasured.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(f.id.clone());
+        }
+        // Until it's measured again, what was shared before most likely still is.
+        f.shared = known.map(|m| m.shared.min(shown)).unwrap_or(0);
+        f.bytes = shown - f.shared;
     }
 
     fn flush(&self) {
@@ -169,11 +290,12 @@ impl Hub {
             let mut touched = Vec::with_capacity(list.len());
             for mut f in list {
                 touched.push(f.id.clone());
+                self.apply_measured(&mut f);
                 // Nobody can remove what System Integrity Protection guards: not clutter.
                 let sip = f.paths.iter().any(|p| !p.starts_with(&home) && disko_clutter::util::sip_protected(Path::new(p)));
                 // Findings that act through a tool or only explain something may have no paths or size.
                 let keep_without_size = matches!(f.action, disko_core::Action::Inspect | disko_core::Action::Command { .. } | disko_core::Action::ClearDownloads);
-                if sip || !keep_without_size && (f.paths.is_empty() || f.bytes == 0 && f.category != Category::Leftovers && f.category != Category::OldVersions) {
+                if sip || !keep_without_size && (f.paths.is_empty() || f.bytes + f.shared == 0 && f.category != Category::Leftovers && f.category != Category::OldVersions) {
                     map.remove(&f.id);
                     continue;
                 }
@@ -290,6 +412,7 @@ impl Hub {
                     drop.push(f.id.clone());
                 } else {
                     let mut g = f.clone();
+                    g.shared = 0;
                     g.bytes = left.iter().map(|p| self.engine.size_of(p).map(|n| n.bytes).unwrap_or(0)).sum();
                     g.paths = left;
                     update.push(g);
@@ -653,6 +776,7 @@ impl Hub {
         // Storage items: what only the app's profile knows (a simulator booted meanwhile, an
         // Adobe app opened, a CLI version now in use) keeps them, like busy findings.
         let mut storage_skipped: Vec<CleanFailure> = Vec::new();
+        let free_before = disko_engine::free_space();
         let selected_paths: Vec<String> = findings.iter().flat_map(|f| f.paths.iter()).chain(paths).cloned().collect();
         findings.retain(|f| {
             if let disko_core::Action::TrashSimilar { reference } = &f.action {
@@ -743,12 +867,40 @@ impl Hub {
         }
         self.mark_blocked(&findings, &result);
         self.after_removal(&findings, &result);
+        // Local snapshots keep what was deleted until macOS drops them: say so, rather than
+        // reporting space nobody can see.
+        let gained = disko_engine::free_space().saturating_sub(free_before);
+        if result.freed > 100_000_000 && gained < result.freed / 2 && self.engine.has_snapshots() {
+            result.notes.push("A Time Machine snapshot still holds this space. macOS gives it back by itself, within a day or when the disk fills up.".into());
+        }
         disko_apps::size::invalidate(None);
         result
     }
 
+    /// The Trash as it is now. Its size matters right after something moved there or was put back:
+    /// that space isn't free yet.
+    fn refresh_trash(&self) {
+        let found = disko_clutter::probes::system::trash(&self.clutter());
+        if found.is_empty() {
+            let old: Vec<String> = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner).values().filter(|f| f.rule == "trash").map(|f| f.id.clone()).collect();
+            self.drop_findings(&old);
+        }
+        self.upsert(found);
+    }
+
     /// Reflect a removal everywhere, immediately.
     fn after_removal(&self, findings: &[Finding], result: &CleanResult) {
+        disko_core::trashlog::record(&disko_core::paths::home(), &result.trashed);
+        // Copies that shared blocks with what went may be the last ones now.
+        {
+            let mut measured = self.measured.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut unmeasured = self.unmeasured.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            unmeasured.extend(measured.iter().filter(|(_, m)| m.shared > 0).map(|(id, _)| id.clone()));
+            for id in &result.removed {
+                measured.remove(id);
+                unmeasured.remove(id);
+            }
+        }
         let mut gone: Vec<String> = result.trashed.iter().map(|t| t.from.clone()).collect();
         gone.extend(result.deleted.iter().cloned());
         for f in findings.iter().filter(|f| result.removed.contains(&f.id)) {
@@ -776,6 +928,7 @@ impl Hub {
             let changed = self.engine.refresh(&refresh, &*m, &|ev| self.on_event(ev));
             self.changed(changed);
         }
+        self.refresh_trash();
         self.flush();
         (self.emit)("volume", json!(self.engine.volume()));
     }
@@ -801,6 +954,7 @@ impl Hub {
         let m = self.matchers.clone();
         let changed = self.engine.refresh(&dirs, &*m, &|ev| self.on_event(ev));
         self.changed(changed);
+        self.refresh_trash();
         self.flush();
         (self.emit)("volume", json!(self.engine.volume()));
         (ok, failed)
@@ -874,6 +1028,7 @@ impl Hub {
         if !trash.is_empty() {
             let t = self.clean(&[], &[], &trash);
             result.freed += t.freed;
+            result.shared += t.shared;
             result.trashed.extend(t.trashed);
             result.failed.extend(t.failed);
             result.skipped.extend(t.skipped);
@@ -1041,4 +1196,21 @@ pub fn create(emit: Emit, headless: bool) -> Arc<Hub> {
     let hub = Hub::new(emit, headless);
     *HUB.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&hub));
     hub
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Measured;
+
+    #[test]
+    fn measures_again_only_when_it_matters() {
+        let m = Measured { shown: 100, shared: 40, at: 1_000_000 };
+        assert!(!m.stale(100, 1_000_000 + 3600), "nothing changed");
+        assert!(!m.stale(120, 1_000_000 + 60), "changing right now");
+        assert!(m.stale(120, 1_000_000 + 601), "changed a while ago");
+        assert!(m.stale(100, 1_000_000 + 86_400), "a day old");
+        assert!(m.stale(100, 999_000), "the clock went back");
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Measured>(&json).unwrap(), m);
+    }
 }

@@ -256,6 +256,7 @@ fn item(rule: &str, category: Category, title: impl Into<String>, icon: impl Int
         admin: paths.iter().any(|p| root_owned(Path::new(p))),
         paths,
         bytes: u.bytes,
+        shared: 0,
         last_used: u.newest,
         safety,
         action: if safety == Safety::Safe { Action::Delete } else { Action::Trash },

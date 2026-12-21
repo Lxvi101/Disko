@@ -22,8 +22,8 @@ const FSOPT_PACK_INVAL_ATTRS: u64 = 0x8;
 const FSOPT_ATTR_CMN_EXTENDED: u64 = 0x20;
 const ATTR_CMNEXT_CLONEID: u32 = 0x0000_0100;
 const ATTR_CMNEXT_EXT_FLAGS: u32 = 0x0000_0200;
+const ATTR_CMNEXT_CLONE_REFCNT: u32 = 0x0000_1000;
 /// `ext_flags`: the file may share blocks with another file (an APFS clone).
-#[allow(dead_code)]
 pub const EF_MAY_SHARE_BLOCKS: u64 = 0x1;
 /// `ext_flags`: the file shares all of its blocks with another file (a pure clone).
 pub const EF_SHARES_ALL_BLOCKS: u64 = 0x40;
@@ -64,6 +64,8 @@ pub struct Ent {
     /// APFS clone bookkeeping: the data stream id (equal for pure clones) and EF_* flags.
     pub clone_id: u64,
     pub ext_flags: u64,
+    /// How many files share that data stream (1 = only this one).
+    pub clones: u32,
     /// Per-entry error (errno); such entries carry no usable metadata.
     pub err: i32,
 }
@@ -127,7 +129,7 @@ pub fn list(dir: &Path, out: &mut Listing) -> io::Result<()> {
     // the fork group's place, after the file group, in bit order).
     // No ATTR_CMNEXT_PRIVATESIZE: the kernel computes it by walking extents (seconds for a big
     // sparse disk image) and pure clones share all their blocks anyway.
-    req.forkattr = ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS;
+    req.forkattr = ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_EXT_FLAGS | ATTR_CMNEXT_CLONE_REFCNT;
 
     let res = BUFFER.with(|cell| {
         let mut buf = cell.borrow_mut();
@@ -161,6 +163,7 @@ pub fn list(dir: &Path, out: &mut Listing) -> io::Result<()> {
                 // Extended common attributes take the fork group's place, after the file group.
                 let clone_id: u64 = rd(&buf, &mut at);
                 let ext_flags: u64 = rd(&buf, &mut at);
+                let clones: u32 = rd(&buf, &mut at);
                 let ext_ok = returned.forkattr & ATTR_CMNEXT_EXT_FLAGS != 0 && returned.forkattr & ATTR_CMNEXT_CLONEID != 0;
 
                 let start = name_at + name_ref.attr_dataoffset as usize;
@@ -192,6 +195,7 @@ pub fn list(dir: &Path, out: &mut Listing) -> io::Result<()> {
                     nlink: if file_attrs { nlink } else { 1 },
                     clone_id: if ext_ok { clone_id } else { 0 },
                     ext_flags: if ext_ok { ext_flags } else { 0 },
+                    clones: if returned.forkattr & ATTR_CMNEXT_CLONE_REFCNT != 0 { clones } else { 1 },
                     err: err as i32,
                 });
                 base += len as usize;
@@ -233,10 +237,11 @@ fn list_slow(dir: &Path, out: &mut Listing) -> io::Result<()> {
                     nlink: if kind == Kind::Dir { 1 } else { m.nlink() as u32 },
                     clone_id: 0,
                     ext_flags: 0,
+                    clones: 1,
                     err: 0,
                 });
             }
-            Err(e) => out.ents.push(Ent { name_at: at, name_len: len, kind: Kind::Other, mount: false, dev: 0, ino: 0, mtime: 0, alloc: 0, nlink: 1, clone_id: 0, ext_flags: 0, err: e.raw_os_error().unwrap_or(libc::EIO) }),
+            Err(e) => out.ents.push(Ent { name_at: at, name_len: len, kind: Kind::Other, mount: false, dev: 0, ino: 0, mtime: 0, alloc: 0, nlink: 1, clone_id: 0, ext_flags: 0, clones: 1, err: e.raw_os_error().unwrap_or(libc::EIO) }),
         }
     }
     Ok(())
@@ -247,9 +252,16 @@ mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
 
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("disko-core-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::canonicalize(d).unwrap()
+    }
+
     #[test]
     fn matches_lstat() {
-        let dir = crate::testutil::tmp("bulk");
+        let dir = tmp("bulk");
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.bin"), vec![7u8; 100_000]).unwrap();
         std::fs::write(dir.join("ünïcode name.txt"), b"hi").unwrap();
@@ -282,7 +294,7 @@ mod tests {
 
     #[test]
     fn clones_are_recognisable() {
-        let dir = crate::testutil::tmp("bulk-clone");
+        let dir = tmp("bulk-clone");
         let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(dir.join("orig.bin"), &data).unwrap();
         let st = std::process::Command::new("/bin/cp").arg("-c").arg(dir.join("orig.bin")).arg(dir.join("clone.bin")).status().unwrap();
@@ -305,12 +317,13 @@ mod tests {
         assert_ne!(o.clone_id, p.clone_id);
         eprintln!("orig {:?}\nclone {:?}\nplain {:?}", o, c, p);
         assert!(o.is_clone() && c.is_clone() && !p.is_clone());
+        assert_eq!((o.clones, c.clones, p.clones), (2, 2, 1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn large_directory_spans_several_calls() {
-        let dir = crate::testutil::tmp("bulk-many");
+        let dir = tmp("bulk-many");
         for i in 0..3000 {
             std::fs::write(dir.join(format!("file-with-a-fairly-long-name-{:05}.txt", i)), b"x").unwrap();
         }

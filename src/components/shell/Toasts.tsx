@@ -9,6 +9,7 @@ export const Toasts: React.FC = () => {
   const toasts = useStore((s) => s.toasts);
   const undo = useStore((s) => s.undo);
   const dismiss = useStore((s) => s.dismiss);
+  const pickTrash = useStore((s) => s.pickTrash);
   const hasSelection = useStore((s) => s.selection.size > 0);
   return (
     <div className="absolute right-4 z-[60] flex flex-col items-end gap-2 pointer-events-none transition-all" style={{ bottom: hasSelection ? 56 : 16 }}>
@@ -31,6 +32,7 @@ export const Toasts: React.FC = () => {
                 <div className="font-semibold num">{t.title}</div>
                 {t.sub && <div className="muted text-[11px] leading-[14px] truncate">{t.sub}</div>}
               </div>
+              {t.emptyTrash && <button className="btn btn-sm" onClick={() => { dismiss(t.id); pickTrash(); }}>Empty…</button>}
               {t.undo && (
                 <button className="btn btn-sm" onClick={() => undo(t.id, t.undo!)}>
                   <Undo2 /> Undo

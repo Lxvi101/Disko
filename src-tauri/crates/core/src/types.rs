@@ -121,8 +121,12 @@ pub struct Finding {
     pub icon: String,
     /// Absolute paths this finding removes. Never overlapping with each other.
     pub paths: Vec<String>,
-    /// Allocated bytes on disk (what you'd get back, before APFS clone/snapshot caveats).
+    /// What removing it gives back. Starts as the allocated size; once measured, blocks shared with
+    /// copies elsewhere (APFS clones, hard links) are left out and counted in `shared` instead.
     pub bytes: u64,
+    /// Bytes it shows in Finder that removing it wouldn't give back.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shared: u64,
     /// Newest modification time inside, unix seconds, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<i64>,
@@ -142,6 +146,10 @@ pub struct Finding {
     pub admin: bool,
     #[serde(default)]
     pub source: Source,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Stable id for a finding: rule + sorted paths, hashed (FNV-1a, hex).
@@ -233,7 +241,11 @@ pub struct ScanProgress {
 /// Result of a clean. The engine has already dropped removed paths from its tree when this returns.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CleanResult {
+    /// Bytes the disk really got back.
     pub freed: u64,
+    /// Bytes removed permanently that stay in use, because copies elsewhere share them.
+    #[serde(default)]
+    pub shared: u64,
     /// Finding ids fully removed.
     pub removed: Vec<String>,
     /// Paths moved to the Trash, with where they ended up, so Undo can put them back.

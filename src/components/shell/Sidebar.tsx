@@ -1,6 +1,6 @@
 import React from 'react';
-import { Check } from 'lucide-react';
-import { useStore, removableBytes, type Section } from '../../store';
+import { Check, Trash2 } from 'lucide-react';
+import { useStore, removableBytes, trashBytes, type Section } from '../../store';
 import { bytes, count } from '../../lib/format';
 import { api } from '../../lib/api';
 import { Tip } from '../ui/Tip';
@@ -47,6 +47,8 @@ const Disk: React.FC = () => {
   const volume = useStore((s) => s.volume);
   const clutter = useStore((s) => removableBytes(s.findings));
   const p = useStore((s) => s.progress);
+  const trash = useStore((s) => trashBytes(s.findings));
+  const pickTrash = useStore((s) => s.pickTrash);
   const go = useStore((s) => s.go);
   const scanning = !!p && p.phase !== 'done' && p.phase !== 'none';
   if (!volume) return <div className="mx-2 h-[30px] rounded shimmer" />;
@@ -85,6 +87,13 @@ const Disk: React.FC = () => {
           </button>
         </Tip>
       </div>
+      {trash > 0 && (
+        <Tip content="Uses space until you empty it" side="top" className="block">
+          <button className="flex items-center gap-1.5 mt-[3px] text-[11px] dim num" onClick={pickTrash}>
+            <Trash2 size={11} /> {bytes(trash)} in Trash
+          </button>
+        </Tip>
+      )}
     </div>
   );
 };

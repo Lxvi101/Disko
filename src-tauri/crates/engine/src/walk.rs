@@ -1,7 +1,7 @@
 //! What the scan covers (devices, firmlink twins, cloud folders, privacy-gated folders) and the
 //! parallel walk that fills a [`Tree`].
 
-use crate::bulk::{self, Kind, Listing};
+use disko_core::bulk::{self, Kind, Listing};
 use crate::tree::*;
 use crate::EngineEvent;
 use disko_core::{Matched, WalkMatcher};
@@ -370,6 +370,10 @@ impl<'a> Walk<'a> {
         let t0 = std::time::Instant::now();
         let mut t = self.tree.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         self.stats.lock_wait_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        // Removed while it was being listed: adding it now would give its size back to the folders above.
+        if t.is_dead(job.idx) {
+            return Vec::new();
+        }
         // Hard links: count each (dev, inode) once, in the folder that saw it first.
         let mut seen_here: HashSet<(u64, u64)> = HashSet::new();
         for &i in &links {

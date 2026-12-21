@@ -98,10 +98,18 @@ pub(crate) fn start(engine: &Arc<Engine>, matcher: Arc<dyn WalkMatcher>, sink: A
 
 fn worker(engine: Arc<Engine>, rx: Receiver<Vec<Raw>>, stop: Arc<AtomicBool>, matcher: Arc<dyn WalkMatcher>, sink: Arc<dyn Fn(EngineEvent) + Send + Sync>) {
     let mut last_volume = Instant::now() - Duration::from_secs(60);
+    let mut stale_volume = false;
     loop {
         let mut batch = match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(b) => b,
-            Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::Relaxed) => continue,
+            Err(RecvTimeoutError::Timeout) if !stop.load(Ordering::Relaxed) => {
+                // The last change of a burst counts too, or the numbers stay at an earlier moment.
+                if stale_volume && last_volume.elapsed() > Duration::from_secs(5) {
+                    (last_volume, stale_volume) = (Instant::now(), false);
+                    sink(EngineEvent::Volume(engine.volume()));
+                }
+                continue;
+            }
             _ => return,
         };
         // Coalesce: keep collecting until 300 ms of quiet, at most ~1 s.
@@ -120,11 +128,17 @@ fn worker(engine: Arc<Engine>, rx: Receiver<Vec<Raw>>, stop: Arc<AtomicBool>, ma
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let changed = engine.apply_events(batch, matcher.as_ref(), sink.as_ref());
+        // A bug in one batch must not end live updates for good: look at the disk afresh instead.
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.apply_events(batch, matcher.as_ref(), sink.as_ref())));
+        let Ok(changed) = applied else {
+            sink(EngineEvent::NeedsScan("Live updates hit an error".into()));
+            continue;
+        };
         if !changed.is_empty() {
             sink(EngineEvent::Changed(changed));
+            stale_volume = true;
             if last_volume.elapsed() > Duration::from_secs(5) {
-                last_volume = Instant::now();
+                (last_volume, stale_volume) = (Instant::now(), false);
                 sink(EngineEvent::Volume(engine.volume()));
             }
         }

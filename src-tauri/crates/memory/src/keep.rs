@@ -91,6 +91,7 @@ mod tests {
             icon: "box".into(),
             paths: vec!["/USERS/me/dev/APP/node_modules".into()],
             bytes: 1,
+            shared: 0,
             last_used: None,
             safety: disko_core::Safety::Safe,
             action: disko_core::Action::Delete,

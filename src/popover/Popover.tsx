@@ -12,7 +12,7 @@ import type { Finding, VolumeInfo } from '../lib/types';
 export const Popover: React.FC = () => {
   const [volume, setVolume] = useState<VolumeInfo | null>(null);
   const [findings, setFindings] = useState<Record<string, Finding>>({});
-  const [state, setState] = useState<{ kind: 'idle' } | { kind: 'cleaning' } | { kind: 'done'; freed: number }>({ kind: 'idle' });
+  const [state, setState] = useState<{ kind: 'idle' } | { kind: 'cleaning' } | { kind: 'done'; freed: number; trashed: number }>({ kind: 'idle' });
 
   const refresh = useCallback(() => {
     api.boot().then((b) => setVolume(b.volume)).catch(() => {});
@@ -42,7 +42,7 @@ export const Popover: React.FC = () => {
     setState({ kind: 'cleaning' });
     try {
       const r = await api.cleanSafe();
-      setState({ kind: 'done', freed: r.freed });
+      setState({ kind: 'done', freed: r.freed, trashed: r.trashed.reduce((a, t) => a + t.bytes, 0) });
       refresh();
     } catch {
       setState({ kind: 'idle' });
@@ -80,7 +80,7 @@ export const Popover: React.FC = () => {
       <div className="h-px my-[10px]" style={{ background: 'var(--line-2)' }} />
       <div className="flex gap-1.5">
         {state.kind === 'done' ? (
-          <div className="btn flex-1 !bg-transparent" style={{ color: 'var(--ok)' }}><Check /> {state.freed ? `${bytes(state.freed)} freed` : 'Already clean'}</div>
+          <div className="btn flex-1 !bg-transparent" style={{ color: 'var(--ok)' }}><Check /> {state.freed ? `${bytes(state.freed)} freed` : state.trashed ? `${bytes(state.trashed)} in Trash` : 'Already clean'}</div>
         ) : (
           <button className="btn btn-primary flex-1" disabled={!ready || state.kind === 'cleaning'} onClick={clean}>
             {state.kind === 'cleaning' ? 'Cleaning…' : ready ? <>Clean <span className="num opacity-75">{bytes(ready)}</span></> : 'Clean'}

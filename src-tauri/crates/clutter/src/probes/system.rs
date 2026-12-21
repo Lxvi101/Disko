@@ -155,7 +155,9 @@ fn walk_files(dir: &Path, depth: u8) -> Vec<PathBuf> {
 /// The Trash. Deleting from it is final, so it is Review even though the action is Delete.
 pub fn trash(c: &Clutter) -> Vec<Finding> {
     let root = c.env.home.join(".Trash");
-    let items = children(&root);
+    // Without Full Disk Access macOS doesn't list the Trash: then it's what Disko put there.
+    let all = fs::read_dir(&root).is_ok();
+    let items = if all { children(&root) } else { disko_core::trashlog::items(&c.env.home) };
     if items.is_empty() {
         return vec![];
     }
@@ -163,9 +165,20 @@ pub fn trash(c: &Clutter) -> Vec<Finding> {
     if size.bytes == 0 {
         return vec![];
     }
-    let mut f = make("trash", Category::Trash, "Trash", "trash", items.iter().map(|p| s(p)).collect(), size, Safety::Review, false, format!("{} items you already threw away. Emptying is final.", items.len())).keyed("trash");
+    let n = if items.len() == 1 { "1 item".to_string() } else { format!("{} items", items.len()) };
+    let mut f = make("trash", Category::Trash, "Trash", "trash", items.iter().map(|p| s(p)).collect(), size, Safety::Review, false, if all {
+        format!("{n} you already threw away. The space isn't free until you empty it, which is final.")
+    } else {
+        format!("{n} Disko moved to the Trash. The space isn't free until you empty it, which is final. Give Disko Full Disk Access to see the rest of the Trash.")
+    }).keyed("trash");
     f.action = disko_core::Action::Delete;
     vec![f]
+}
+
+/// Right before emptying: when the Trash can't be listed, an item goes only if it's still the very
+/// one Disko put there.
+pub(crate) fn still_trashed(home: &Path, path: &Path) -> bool {
+    fs::read_dir(home.join(".Trash")).is_ok() || disko_core::trashlog::items(home).iter().any(|p| p == path)
 }
 
 pub fn mounted_trash(c: &Clutter) -> Vec<Finding> {

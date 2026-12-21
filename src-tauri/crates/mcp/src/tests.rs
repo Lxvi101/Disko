@@ -24,6 +24,7 @@ fn finding(id: &str, cat: Category, safety: Safety, bytes: u64, age_days: i64, p
         icon: "box".into(),
         paths: vec![path.into()],
         bytes,
+        shared: 0,
         last_used: Some(disko_memory::now() - age_days * DAY),
         safety,
         action: if safety == Safety::Safe { Action::Delete } else { Action::Trash },

@@ -12,6 +12,7 @@
 use crate::procs::{who, Procs};
 use crate::util::{du, s};
 use crate::Clutter;
+use disko_core::reclaim::Reclaim;
 use disko_core::{ops, Action, CleanFailure, CleanResult, Category, Finding, Safety, Trashed};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -87,10 +88,12 @@ impl Clutter {
     /// the keep list or contains something that is.
     ///
     /// Accounting:
-    /// * `freed` counts only bytes actually released: permanent deletes (measured before
+    /// * `freed` counts only bytes actually released: permanent deletes (measured right before
     ///   removing), administrator deletes that left nothing behind, and successful commands
     ///   (the finding's paths measured before and after; a command without paths counts its
-    ///   estimate). Bytes moved to the Trash are not freed yet: they are in `trashed[].bytes`.
+    ///   estimate). Blocks that copies elsewhere still use (APFS clones, hard links) aren't
+    ///   released: they are in `shared`. The whole clean is measured together, so data whose
+    ///   copies all go counts once. Bytes moved to the Trash are not freed yet: they are in `trashed[].bytes`.
     /// * `deleted` lists every path removed permanently (by us, with the administrator password,
     ///   or by a successful command); `trashed` every path moved to the Trash.
     /// * Findings that share one command (e.g. `brew cleanup`) run it once and share its outcome:
@@ -109,7 +112,8 @@ impl Clutter {
             }
         }
         let mut commands_done: HashSet<Vec<String>> = HashSet::new();
-        let mut admin_batch: Vec<(String, PathBuf, u64)> = vec![]; // (finding id, path, bytes)
+        let mut admin_batch: Vec<(String, PathBuf, Reclaim)> = vec![]; // (finding id, path, what it gives back)
+        let mut released = Reclaim::default();
         let total = findings.len();
         for (i, f) in findings.iter().enumerate() {
             progress(i, total, &f.title);
@@ -120,7 +124,7 @@ impl Clutter {
             if let Action::Command { argv, label } = &f.action {
                 if commands_done.insert(argv.clone()) {
                     let group = groups.get(argv.as_slice()).cloned().unwrap_or_else(|| vec![f]);
-                    self.run_shared_command(&group, argv, label, &procs, is_kept, &mut res);
+                    self.run_shared_command(&group, argv, label, &procs, is_kept, &mut res, &mut released);
                 }
                 continue;
             }
@@ -148,6 +152,11 @@ impl Clutter {
                         res.failed.push(CleanFailure { path: p.clone(), error: e });
                         all_done = false;
                     }
+                    continue;
+                }
+                if f.rule == "trash" && !crate::probes::system::still_trashed(&self.env.home, &path) {
+                    res.skipped.push(CleanFailure { path: p.clone(), error: "No longer what Disko put in the Trash".into() });
+                    all_done = false;
                     continue;
                 }
                 if let Err(why) = crate::probes::maintenance::recheck(self, f, &path) {
@@ -178,13 +187,15 @@ impl Clutter {
                 }
                 if f.admin && crate::util::needs_admin(&path) {
                     if !trash && f.safety == Safety::Safe && matches!(f.action, Action::Delete) {
-                        admin_batch.push((f.id.clone(), path, bytes));
+                        let gives = Reclaim::of([&path]);
+                        admin_batch.push((f.id.clone(), path, gives));
                     } else {
                         res.skipped.push(CleanFailure { path: p.clone(), error: NEEDS_ADMIN.into() });
                         all_done = false;
                     }
                     continue;
                 }
+                let gives = if trash { Reclaim::default() } else { Reclaim::of([&path]) };
                 let r = if f.rule == crate::probes::history::SAFARI_RULE {
                     if crate::probes::history::safari_len(&path).is_some_and(|n| n > 0) {
                         ops::trash_safari_downloads(&path).map(|to| res.trashed.push(Trashed { from: p.clone(), to: s(&to), bytes }))
@@ -201,7 +212,7 @@ impl Clutter {
                 match r {
                     Ok(()) if trash => {}
                     Ok(()) => {
-                        res.freed += bytes;
+                        released.merge(gives);
                         res.deleted.push(p.clone());
                     }
                     Err(e) => {
@@ -220,10 +231,14 @@ impl Clutter {
             let paths: Vec<PathBuf> = admin_batch.iter().map(|x| x.1.clone()).collect();
             match ops::delete_as_admin(&paths) {
                 Ok(()) => {
+                    for (_, p, gives) in &mut admin_batch {
+                        if fs::symlink_metadata(&*p).is_err() {
+                            released.merge(std::mem::take(gives));
+                        }
+                    }
                     let mut ids: Vec<&String> = vec![];
-                    for (id, p, bytes) in &admin_batch {
+                    for (id, p, _) in &admin_batch {
                         if fs::symlink_metadata(p).is_err() {
-                            res.freed += bytes;
                             res.deleted.push(s(p));
                         } else {
                             res.failed.push(CleanFailure { path: s(p), error: "Still there after removing".into() });
@@ -248,12 +263,15 @@ impl Clutter {
             }
         }
         progress(total, total, "Done");
+        res.freed += released.bytes();
+        res.shared += released.shown().saturating_sub(released.bytes());
         res
     }
 
     /// Run one command shared by `group` (every finding with that command line), once, and give
     /// all of them its outcome.
-    fn run_shared_command(&self, group: &[&Finding], argv: &[String], label: &str, procs: &Procs, is_kept: &dyn Fn(&str) -> bool, res: &mut CleanResult) {
+    #[allow(clippy::too_many_arguments)]
+    fn run_shared_command(&self, group: &[&Finding], argv: &[String], label: &str, procs: &Procs, is_kept: &dyn Fn(&str) -> bool, res: &mut CleanResult, released: &mut Reclaim) {
         // The command removes every sharing finding's paths, so any keep or busy blocks all.
         let kept = group.iter().flat_map(|f| f.paths.iter()).find(|p| is_kept(p)).cloned();
         let busy = group.iter().find_map(|f| self.busy_now(f, procs));
@@ -274,12 +292,12 @@ impl Clutter {
         let mut paths: Vec<&String> = group.iter().flat_map(|f| f.paths.iter()).filter(|p| fs::symlink_metadata(p).is_ok()).collect();
         paths.sort();
         paths.dedup();
-        let before: Vec<u64> = paths.iter().map(|p| du(Path::new(p)).bytes).collect();
+        let before: Vec<(u64, Reclaim)> = paths.iter().map(|p| (du(Path::new(p)).bytes, Reclaim::of([Path::new(p)]))).collect();
         match ops::run_command(argv) {
             Ok(()) => {
-                for (p, b) in paths.iter().zip(&before) {
+                for (p, (b, gives)) in paths.iter().zip(before) {
                     if fs::symlink_metadata(p).is_err() {
-                        res.freed += b;
+                        released.merge(gives);
                         res.deleted.push((*p).clone());
                     } else {
                         res.freed += b.saturating_sub(du(Path::new(p)).bytes);

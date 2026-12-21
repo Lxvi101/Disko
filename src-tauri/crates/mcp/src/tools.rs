@@ -605,7 +605,7 @@ fn clean(srv: &Server, a: &Value) -> Result<Value, String> {
             "trashed".into(),
             json!(r.trashed.iter().take(50).map(|x| json!({ "from": x.from, "to": x.to, "size": fmt_bytes(x.bytes) })).collect::<Vec<_>>()),
         );
-        m.insert("undo".into(), json!("Trashed items can be put back (Finder › Put Back, or Disko's Undo). Space is only freed for good when the user empties the Trash."));
+        m.insert("undo".into(), json!("Trashed items can be put back (Finder › Put Back, or Disko's Undo). They still use the same space: it's only freed when the user empties the Trash (in Disko or Finder). Tell the user so."));
     }
     if !r.failed.is_empty() {
         m.insert("failed".into(), json!(r.failed.iter().map(|f| json!({ "path": f.path, "error": f.error })).collect::<Vec<_>>()));

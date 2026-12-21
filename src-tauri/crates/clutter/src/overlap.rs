@@ -100,6 +100,7 @@ mod tests {
             icon: "box".into(),
             paths: paths.iter().map(|s| s.to_string()).collect(),
             bytes,
+            shared: 0,
             last_used: None,
             safety: if source == Source::Builtin { Safety::Safe } else { Safety::Review },
             action: Action::Delete,

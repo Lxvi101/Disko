@@ -18,6 +18,7 @@ pub fn make(rule: &str, category: Category, title: impl Into<String>, icon: impl
         icon: icon.into(),
         paths,
         bytes: size.bytes,
+        shared: 0,
         last_used: size.newest,
         safety,
         action: if safety == Safety::Safe { Action::Delete } else { Action::Trash },

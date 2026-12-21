@@ -50,6 +50,8 @@ export interface Toast {
   title: string;
   sub?: string;
   undo?: Trashed[];
+  /** Offer to empty the Trash. */
+  emptyTrash?: boolean;
 }
 
 interface State {
@@ -101,6 +103,8 @@ interface State {
   toggle: (item: SelItem, on?: boolean) => void;
   setMany: (items: SelItem[], on: boolean) => void;
   clearSelection: () => void;
+  /** Select what's in the Trash, so the status bar offers to empty it. */
+  pickTrash: () => void;
   remove: (items: SelItem[]) => Promise<void>;
   undo: (toastId: number, items: Trashed[]) => Promise<void>;
   toast: (t: Omit<Toast, 'id'>) => void;
@@ -277,6 +281,10 @@ export const useStore = create<State>((set, get) => ({
     return { selection: sel };
   }),
   clearSelection: () => set({ selection: new Map() }),
+  pickTrash: () => {
+    get().go('clutter');
+    set((s) => ({ selection: new Map(Object.values(s.findings).filter((f) => f.category === 'trash' && !f.busy).map((f) => [`f:${f.id}`, sel.finding(f)])) }));
+  },
 
   remove: async (items) => {
     const busy = items.filter((i) => i.busy || i.locked);
@@ -289,14 +297,12 @@ export const useStore = create<State>((set, get) => ({
     const gone = new Map(s.gone);
     const findings = { ...s.findings };
     const sel = new Map(s.selection);
-    let deleted = 0;
     for (const it of todo) {
       sel.delete(it.key);
       if (!it.retainsPath) {
         for (const p of it.paths) gone.set(p, lookupBytes(s.spaceTree, p) ?? it.bytes / it.paths.length);
       }
       if (it.id) { delete findings[it.id]; pending.add(it.id); }
-      if ((!it.trash || it.permanent) && !it.retainsPath) deleted += it.bytes;
     }
     // Findings fully covered by removed paths go too (e.g. removing a folder from the map).
     for (const f of Object.values(findings)) {
@@ -307,8 +313,8 @@ export const useStore = create<State>((set, get) => ({
     const apps = s.apps?.filter((a) => !appPaths.includes(a.path)) ?? null;
     if (sessionKeys.size) for (const k of sessionKeys) removedSessions.add(k);
     const sessions = s.sessions ? pruneSessions(s.sessions, gone) : null;
-    const volume = s.volume && deleted ? { ...s.volume, used: s.volume.used - deleted, free: s.volume.free + deleted } : s.volume;
-    set({ gone, findings, selection: sel, apps, sessions, volume, busyRemoving: true });
+    // Free space is never guessed here: the app sends the real number as soon as it's done (`volume`).
+    set({ gone, findings, selection: sel, apps, sessions, busyRemoving: true });
 
     // 2. Do it.
     const ids = todo.filter((i) => i.kind === 'finding').map((i) => i.id!);
@@ -340,9 +346,12 @@ export const useStore = create<State>((set, get) => ({
     set((st) => ({ busyRemoving: false, treeVersion: st.treeVersion + 1, changedPaths: null }));
     const trashedBytes = r.trashed.reduce((a, t) => a + t.bytes, 0);
     if (r.trashed.length) {
-      get().toast({ kind: 'trash', title: `${fmt(trashedBytes)} moved to Trash`, sub: r.freed ? `${fmt(r.freed)} freed` : undefined, undo: r.trashed });
-    } else if (r.freed) {
-      get().toast({ kind: 'freed', title: `${fmt(r.freed)} freed` });
+      get().toast({ kind: 'trash', title: `${fmt(trashedBytes)} moved to Trash`, sub: r.freed ? `${fmt(r.freed)} freed. The rest uses space until you empty it.` : 'Uses space until you empty it', undo: r.trashed, emptyTrash: true });
+    } else if (r.freed || r.shared) {
+      get().toast({
+        kind: 'freed', title: `${fmt(r.freed)} freed`,
+        sub: r.notes?.[0] ?? (r.shared && r.shared > 50_000_000 ? `${fmt(r.shared)} more is shared with other copies` : undefined),
+      });
     } else if (r.notes?.length) {
       get().toast({ kind: 'info', title: r.notes[0] });
     }
@@ -456,7 +465,7 @@ export const useStore = create<State>((set, get) => ({
 
 function merge(rs: CleanResult[]): CleanResult {
   return rs.reduce((a, r) => ({
-    freed: a.freed + r.freed, removed: [...a.removed, ...r.removed], trashed: [...a.trashed, ...r.trashed],
+    freed: a.freed + r.freed, shared: (a.shared ?? 0) + (r.shared ?? 0), removed: [...a.removed, ...r.removed], trashed: [...a.trashed, ...r.trashed],
     failed: [...a.failed, ...r.failed], skipped: [...a.skipped, ...r.skipped], notes: [...(a.notes ?? []), ...(r.notes ?? [])],
   }), { freed: 0, removed: [], trashed: [], failed: [], skipped: [] } as CleanResult);
 }
@@ -511,6 +520,10 @@ export const removableBytes = (findings: Record<string, Finding>): number => {
   for (const id in findings) if (!findings[id].busy) n += findings[id].bytes;
   return n;
 };
+
+/** What sits in the Trash and still uses space. */
+export const trashBytes = (findings: Record<string, Finding>): number =>
+  Object.values(findings).reduce((a, f) => a + (f.category === 'trash' && !f.busy ? f.bytes : 0), 0);
 
 export const sel = {
   finding: (f: Finding): SelItem => ({

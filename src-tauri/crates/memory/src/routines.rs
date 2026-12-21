@@ -108,6 +108,7 @@ mod tests {
             icon: "box".into(),
             paths: vec![path.into()],
             bytes: 100,
+            shared: 0,
             last_used: Some(1_000_000_000 - age_days * DAY),
             safety,
             action: if safety == Safety::Safe { Action::Delete } else { Action::Trash },

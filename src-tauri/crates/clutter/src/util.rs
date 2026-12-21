@@ -1,5 +1,6 @@
 //! Small read-only helpers shared by rules, probes and cleaning.
 
+use disko_core::bulk;
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
@@ -90,44 +91,53 @@ pub fn du_unlinked(path: &Path) -> Size {
 }
 
 fn du_filtered(path: &Path, only_single_link: bool) -> Size {
-    fn walk(p: &Path, dev: u64, seen: &Mutex<HashSet<(u64, u64)>>, single: bool) -> Size {
-        let Ok(m) = fs::symlink_metadata(p) else { return Size::default() };
-        if m.dev() != dev {
-            return Size::default();
+    // One system call per batch of entries (`core::bulk`) instead of one per file.
+    fn walk(dir: &Path, dev: u64, seen: &Mutex<HashSet<(u64, u64)>>, single: bool) -> Size {
+        thread_local! {
+            static LISTING: std::cell::RefCell<Vec<bulk::Listing>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        if !m.is_dir() {
-            if m.nlink() > 1 {
-                if single {
-                    return Size::default();
-                }
-                if !seen.lock().map(|mut s| s.insert((m.dev(), m.ino()))).unwrap_or(true) {
-                    return Size::default();
+        // `join` below may run another folder on this thread meanwhile: each call has its own.
+        let mut l = LISTING.with(|c| c.borrow_mut().pop()).unwrap_or_default();
+        let mut own = Size::default();
+        let mut dirs: Vec<(PathBuf, i64)> = vec![];
+        if bulk::list(dir, &mut l).is_ok() {
+            for e in l.ents.iter().filter(|e| e.err == 0) {
+                match e.kind {
+                    bulk::Kind::Dir if e.mount || e.dev as u32 != dev as u32 => {}
+                    bulk::Kind::Dir => dirs.push((dir.join(l.name(e)), e.mtime)),
+                    _ => {
+                        if e.nlink > 1 && (single || !seen.lock().map(|mut s| s.insert((e.dev, e.ino))).unwrap_or(true)) {
+                            continue;
+                        }
+                        own.add(Size { bytes: e.alloc, files: 1, newest: Some(e.mtime) });
+                    }
                 }
             }
-            return Size { bytes: m.blocks() * 512, files: 1, newest: Some(m.mtime()) };
         }
-        let mut own = Size { bytes: if single { 0 } else { m.blocks() * 512 }, files: 0, newest: Some(m.mtime()) };
-        let kids: Vec<PathBuf> = fs::read_dir(p).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect();
-        let below = if kids.len() > 8 {
-            kids.par_iter().map(|k| walk(k, dev, seen, single)).reduce(Size::default, |mut a, b| {
-                a.add(b);
-                a
-            })
-        } else {
-            let mut acc = Size::default();
-            for k in &kids {
-                acc.add(walk(k, dev, seen, single));
-            }
-            acc
+        LISTING.with(|c| c.borrow_mut().push(l));
+        let one = |(d, t): &(PathBuf, i64)| {
+            let mut s = walk(d, dev, seen, single);
+            s.newest = s.newest.max(Some(*t));
+            s
         };
-        own.add(below);
+        let sum = |mut a: Size, b: Size| {
+            a.add(b);
+            a
+        };
+        own.add(if dirs.len() > 1 { dirs.par_iter().map(one).reduce(Size::default, sum) } else { dirs.iter().map(one).fold(Size::default(), sum) });
         own
     }
     let Ok(m) = fs::symlink_metadata(path) else { return Size::default() };
     if m.file_type().is_symlink() {
         return Size { bytes: 0, files: 1, newest: Some(m.mtime()) };
     }
-    walk(path, m.dev(), &Mutex::new(HashSet::new()), only_single_link)
+    if !m.is_dir() {
+        let bytes = if only_single_link && m.nlink() > 1 { return Size::default() } else { m.blocks() * 512 };
+        return Size { bytes, files: 1, newest: Some(m.mtime()) };
+    }
+    let mut s = walk(path, m.dev(), &Mutex::new(HashSet::new()), only_single_link);
+    s.newest = s.newest.max(Some(m.mtime()));
+    s
 }
 
 /// Sum of [`du`] over several paths.
@@ -337,6 +347,30 @@ pub fn rel<'a>(path: &'a Path, home: &Path) -> Option<&'a Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Against a plain readdir + lstat, with hard links, symlinks and nested folders.
+    #[test]
+    fn du_matches_a_plain_walk() {
+        let d = std::env::temp_dir().join(format!("disko-du-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for i in 0..12 {
+            fs::create_dir_all(d.join(format!("s{i}/t"))).unwrap();
+            fs::write(d.join(format!("s{i}/f")), vec![1u8; 5000 * (i + 1)]).unwrap();
+            fs::write(d.join(format!("s{i}/t/g")), vec![1u8; 70_000]).unwrap();
+        }
+        fs::hard_link(d.join("s1/f"), d.join("s2/t/link")).unwrap();
+        std::os::unix::fs::symlink("/usr", d.join("s3/usr")).unwrap();
+        let all = du(&d);
+        assert_eq!(all.bytes, disko_core::ops::allocated(&d));
+        // 24 files, one of them linked twice, and a symlink.
+        assert_eq!(all.files, 25);
+        assert!(all.newest.is_some_and(|t| (now() - t).abs() < 60));
+        let linked = fs::symlink_metadata(d.join("s1/f")).unwrap().blocks() * 512;
+        assert_eq!(du_unlinked(&d).bytes, all.bytes - linked);
+        assert_eq!(du(&d.join("s1/f")).bytes, linked);
+        assert_eq!(du(&d.join("gone")), Size::default());
+        fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn versions_parse() {

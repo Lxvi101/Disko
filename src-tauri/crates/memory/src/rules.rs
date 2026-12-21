@@ -200,31 +200,38 @@ pub fn finding_rule(rule: &LearnedRule) -> String {
     format!("{}.{}", kind, rule.id)
 }
 
-/// Allocated bytes and newest mtime below a path (no symlink following).
+/// Allocated bytes and newest mtime below a path (no symlink following, hard links once), up to
+/// 2 million entries.
 pub fn measure(path: &Path) -> (u64, Option<i64>) {
+    use disko_core::bulk;
     use std::os::unix::fs::MetadataExt;
-    fn walk(p: &Path, seen: &mut std::collections::HashSet<(u64, u64)>, acc: &mut (u64, Option<i64>), budget: &mut u32) {
-        if *budget == 0 {
-            return;
-        }
-        *budget -= 1;
-        let Ok(m) = std::fs::symlink_metadata(p) else { return };
-        if m.nlink() > 1 && !m.is_dir() && !seen.insert((m.dev(), m.ino())) {
-            return;
-        }
-        acc.0 += m.blocks() * 512;
-        acc.1 = Some(acc.1.map_or(m.mtime(), |t| t.max(m.mtime())));
-        if m.is_dir() {
-            if let Ok(rd) = std::fs::read_dir(p) {
-                for e in rd.flatten() {
-                    walk(&e.path(), seen, acc, budget);
+    let Ok(m) = std::fs::symlink_metadata(path) else { return (0, None) };
+    let (mut bytes, mut newest) = (m.blocks() * 512, m.mtime());
+    if m.is_dir() {
+        let mut seen = std::collections::HashSet::new();
+        let mut left = 2_000_000usize;
+        let mut l = bulk::Listing::default();
+        let mut dirs = vec![path.to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            if left == 0 {
+                break;
+            }
+            if bulk::list(&d, &mut l).is_err() {
+                continue;
+            }
+            left = left.saturating_sub(l.ents.len());
+            for e in l.ents.iter().filter(|e| e.err == 0) {
+                newest = newest.max(e.mtime);
+                match e.kind {
+                    bulk::Kind::Dir if !e.mount => dirs.push(d.join(l.name(e))),
+                    bulk::Kind::Dir => {}
+                    _ if e.nlink > 1 && !seen.insert((e.dev, e.ino)) => {}
+                    _ => bytes += e.alloc,
                 }
             }
         }
     }
-    let mut acc = (0, None);
-    walk(path, &mut Default::default(), &mut acc, &mut 2_000_000);
-    acc
+    (bytes, Some(newest))
 }
 
 fn icon(c: Category) -> &'static str {
@@ -257,6 +264,7 @@ pub fn to_finding(rule: &LearnedRule, path: &Path, bytes: u64, last_used: Option
         icon: icon(rule.category).into(),
         paths: vec![p],
         bytes,
+        shared: 0,
         last_used,
         safety: effective_safety(rule),
         // Permanent deletion only for the user's own `safe` rules; everything else goes to the Trash.
@@ -477,5 +485,21 @@ mod tests {
         assert_eq!(m.on_dir(Path::new("/Users/me/Dev/app/target"), "target", &[]), Some(7));
         assert_eq!(m.on_dir(Path::new("/Users/me/.ssh/target"), "target", &[]), None);
         assert_eq!(m.on_dir(Path::new("/Users/me/Dev/app/.git/target"), "target", &[]), None);
+    }
+
+    #[test]
+    fn measures_like_du() {
+        let d = crate::testutil::tempdir("measure");
+        std::fs::create_dir_all(d.join("a/b")).unwrap();
+        for (p, n) in [("x", 100_000), ("a/y", 300_000), ("a/b/z", 10)] {
+            std::fs::write(d.join(p), vec![1u8; n]).unwrap();
+        }
+        std::fs::hard_link(d.join("a/y"), d.join("a/b/y2")).unwrap();
+        std::os::unix::fs::symlink("/usr", d.join("link")).unwrap();
+        let (bytes, newest) = measure(&d);
+        assert_eq!(bytes, disko_core::ops::allocated(&d));
+        assert!(newest.is_some());
+        assert_eq!(measure(&d.join("x")).0, disko_core::ops::allocated(&d.join("x")));
+        assert_eq!(measure(&d.join("gone")), (0, None));
     }
 }

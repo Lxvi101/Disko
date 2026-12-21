@@ -129,6 +129,10 @@ pub fn run(args: &[String]) -> i32 {
     if !json && hub.progress().phase == "done" {
         eprintln!();
     }
+    // Sizes shown must be what cleaning gives back; the other commands don't list any.
+    if matches!(cmd, "status" | "clutter") {
+        hub.measure_pending(8);
+    }
     let server = disko_mcp::Server::with_default_store(Arc::new(HubBackend(hub.clone())));
     let code = match cmd {
         "status" => status(&hub, &server, json),
@@ -337,7 +341,7 @@ fn clean(server: &disko_mcp::Server, args: Value, json: bool) -> i32 {
             println!("Freed {}.", fmt_bytes(freed));
         }
         if !trashed.is_empty() {
-            println!("Put back with Finder › Put Back. Empty the Trash to free the space.");
+            println!("Put back with Finder › Put Back. They still use space until you empty the Trash.");
         }
     }
     for f in rows("failed") {

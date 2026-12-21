@@ -191,7 +191,9 @@ const FindingRow: React.FC<{ f: Finding; max: number }> = ({ f, max }) => {
       <span className="w-[96px] muted text-[12px] truncate">{age(f.last_used)}</span>
       <span className="w-[128px] flex items-center justify-end gap-2 num">
         <span className="sizebar"><i style={{ width: `${Math.max(3, (f.bytes / max) * 100)}%`, background: picked ? 'var(--text)' : meta?.color ?? 'var(--muted)' }} /></span>
-        <span className="w-[62px] text-right">{bytes(f.bytes)}</span>
+        {f.shared && f.shared > 1_000_000
+          ? <Tip content={`Shows as ${bytes(f.bytes + f.shared)}, but copies elsewhere share ${bytes(f.shared)} of it. Removing it gives back ${bytes(f.bytes)}.`}><span className="w-[62px] text-right">{bytes(f.bytes)}</span></Tip>
+          : <span className="w-[62px] text-right">{bytes(f.bytes)}</span>}
       </span>
       <span className="w-[20px] flex justify-end">
         {f.category !== 'trash' && !unavailable && (
