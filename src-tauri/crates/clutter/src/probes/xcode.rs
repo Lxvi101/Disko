@@ -3,7 +3,7 @@
 use super::{fixed, MIN};
 use crate::apps::read_app;
 use crate::finding::{make, FindingExt};
-use crate::procs::who;
+use crate::procs::{who, Procs, TEST_RUNNER};
 use crate::util::{ago, child_dirs, du, du_all, name_of, now, parse_version, plist_dict, plist_str, run, s, shallow_newest, version_str, Size, DAY};
 use crate::Clutter;
 use disko_core::{Category, Finding, Safety};
@@ -13,6 +13,91 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const BUILD_TOOLS: &[&str] = &["xcodebuild", "XCBBuildService", "SWBBuildService", "swift-frontend", "clang", "ibtool", "actool"];
+
+/// Rules whose folders a build writes to all the time while it runs.
+pub const BUILD_RULES: &[&str] = &["developer.derived-data", "developer.install-deltas"];
+/// A build folder nothing wrote to for this long isn't being built, whatever else runs.
+const HOT_SECS: i64 = 600;
+
+/// Something builds, and one of these folders changed in the last minutes; or a test run uses it.
+pub fn building(procs: &Procs, paths: &[String]) -> Option<String> {
+    if procs.list.iter().any(|p| p.name == TEST_RUNNER && paths.iter().any(|d| p.exe.contains(d.as_str()))) {
+        return Some("A test run is using it".into());
+    }
+    let p = procs.named(BUILD_TOOLS)?;
+    let hot = |dir: &Path| {
+        let own = shallow_newest(dir);
+        // Build products and logs sit one level further down.
+        let below = child_dirs(dir).iter().take(40).filter_map(|d| shallow_newest(d)).max();
+        own.max(below).is_some_and(|t| now() - t < HOT_SECS)
+    };
+    paths.iter().any(|d| hot(Path::new(d))).then(|| format!("{} is building", who(p)))
+}
+
+/// One build folder: DerivedData's own, or one made elsewhere with `-derivedDataPath`.
+fn build_folder(c: &Clutter, p: &Path, place: &str) -> Option<Finding> {
+    let raw = name_of(p);
+    let size = du(p);
+    if size.bytes < MIN {
+        return None;
+    }
+    let paths = vec![s(p)];
+    let busy = building(&c.procs(), &paths);
+    if raw.ends_with(".noindex") {
+        return Some(make("developer.derived-data", Category::Developer, "Xcode module cache", "xcode", paths, size, Safety::Safe, true, "Precompiled modules shared by all projects; rebuilt on the next build.").detail(raw).busy(busy));
+    }
+    let workspace = plist_dict(&p.join("info.plist")).as_ref().and_then(|d| plist_str(d, "WorkspacePath"));
+    let gone = workspace.as_ref().is_some_and(|w| !Path::new(w).exists());
+    let title = workspace.as_ref().map(|w| name_of(Path::new(w)).trim_end_matches(".xcodeproj").trim_end_matches(".xcworkspace").to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| derived_name(&raw));
+    let why = if gone {
+        format!("Xcode build output for a project that no longer exists ({}).", workspace.as_deref().map(disko_core::paths::short).unwrap_or_default())
+    } else {
+        format!("Xcode build output and index; rebuilt on the next build. Last built {}.", ago(size.newest))
+    };
+    Some(make("developer.derived-data", Category::Developer, title, "xcode", paths, size, Safety::Safe, true, why).detail(place).busy(busy))
+}
+
+/// Build folders outside DerivedData: agents and scripts pass `-derivedDataPath` and leave
+/// gigabytes in /tmp or a project. `caches` are the `ModuleCache.noindex` folders the scan saw;
+/// their parent is a build folder when Xcode's own `info.plist` and `Build` sit next to them.
+pub fn builds_elsewhere(c: &Clutter, caches: &[PathBuf]) -> Vec<Finding> {
+    let own = c.env.home.join("Library/Developer/Xcode/DerivedData");
+    caches
+        .par_iter()
+        .filter_map(|m| {
+            let p = m.parent()?;
+            if p.starts_with(&own) || !c.env.readable(p) || !p.join("Build").is_dir() {
+                return None;
+            }
+            plist_dict(&p.join("info.plist")).as_ref().and_then(|d| plist_str(d, "WorkspacePath"))?;
+            build_folder(c, p, &format!("Xcode build in {}", disko_core::paths::short(&s(p.parent()?))))
+        })
+        .collect()
+}
+
+/// Copies of apps CoreDevice keeps to send only what changed the next time Xcode installs them on
+/// a device. It never drops old ones.
+fn install_deltas(c: &Clutter) -> Vec<Finding> {
+    let root = c.env.home.join("Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas");
+    if !c.env.readable(&root) {
+        return vec![];
+    }
+    let procs = c.procs();
+    child_dirs(&root)
+        .into_par_iter()
+        .filter_map(|p| {
+            let size = du(&p);
+            if size.bytes < MIN {
+                return None;
+            }
+            let id = name_of(&p);
+            let title = c.apps().owner(&id).map(|a| a.name.clone()).unwrap_or_else(|| id.rsplit('.').next().unwrap_or(&id).to_string());
+            let paths = vec![s(&p)];
+            let busy = building(&procs, &paths);
+            Some(make("developer.install-deltas", Category::Developer, title, "xcode", paths, size, Safety::Safe, true, format!("Builds Xcode kept from installing {id} on your devices. The next install sends the whole app once, then keeps a new copy.")).detail("device installs").busy(busy))
+        })
+        .collect()
+}
 
 fn xcode_busy(c: &Clutter) -> Option<String> {
     c.procs().app_named("Xcode").map(|p| format!("{} is running", who(p)))
@@ -34,33 +119,9 @@ pub fn probe(c: &Clutter) -> Vec<Finding> {
     let mut out = vec![];
 
     // DerivedData: one finding per project.
-    let dd = dev.join("Xcode/DerivedData");
-    let derived: Vec<Finding> = child_dirs(&dd)
-        .into_par_iter()
-        .filter_map(|p| {
-            let raw = name_of(&p);
-            let size = du(&p);
-            if size.bytes < MIN {
-                return None;
-            }
-            if raw.ends_with(".noindex") {
-                return Some(make("developer.derived-data", Category::Developer, "Xcode module cache", "xcode", vec![s(&p)], size, Safety::Safe, true, "Precompiled modules shared by all projects; rebuilt on the next build.").detail(raw).busy(building.clone().map(|b| format!("{} is building", b))));
-            }
-            let info = plist_dict(&p.join("info.plist"));
-            let workspace = info.as_ref().and_then(|d| plist_str(d, "WorkspacePath"));
-            let gone = workspace.as_ref().is_some_and(|w| !Path::new(w).exists());
-            let title = workspace.as_ref().map(|w| name_of(Path::new(w)).trim_end_matches(".xcodeproj").trim_end_matches(".xcworkspace").to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| derived_name(&raw));
-            let why = if gone {
-                format!("Xcode build output for a project that no longer exists ({}).", workspace.as_deref().map(disko_core::paths::short).unwrap_or_default())
-            } else {
-                format!("Xcode build output and index; rebuilt on the next build. Last built {}.", ago(size.newest))
-            };
-            let hot = shallow_newest(&p).is_some_and(|t| now() - t < 3600);
-            let busy = building.clone().filter(|_| hot).map(|b| format!("{} is building", b));
-            Some(make("developer.derived-data", Category::Developer, title, "xcode", vec![s(&p)], size, Safety::Safe, true, why).detail("DerivedData").busy(busy))
-        })
-        .collect();
+    let derived: Vec<Finding> = child_dirs(&dev.join("Xcode/DerivedData")).into_par_iter().filter_map(|p| build_folder(c, &p, "DerivedData")).collect();
     out.extend(derived);
+    out.extend(install_deltas(c));
 
     for (rule, title, rels, why, cat) in [
         ("developer.xcode-caches", "Xcode caches", &["Library/Caches/com.apple.dt.Xcode", "Library/Caches/com.apple.dt.xcodebuild", "Library/Developer/Xcode/DocumentationCache", "Library/Developer/Xcode/Products"][..], "Caches Xcode refills as you work.", Category::Developer),

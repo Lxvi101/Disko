@@ -5,6 +5,8 @@
 use disko_clutter::{Clutter, PatternRule};
 use disko_core::{ops, Action, Category, CleanFailure, CleanResult, Finding, Matched, Safety, ScanProgress, Trashed, TreeNode, VolumeInfo, WalkMatcher};
 use disko_engine::{Engine, EngineEvent, WatchHandle};
+use crate::history::{self, History};
+use disko_clutter::worktrees::{self, Worktree};
 use disko_memory::{LearnedMatcher, Memory, MemoryOp, Store};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -118,6 +120,10 @@ pub struct Hub {
     started: AtomicBool,
     last_done: Mutex<Option<Instant>>,
     snapshot_age: Mutex<Option<Duration>>,
+    /// Folder sizes and free space over time.
+    history: Mutex<History>,
+    /// Every Git worktree, as last looked at.
+    worktrees: Mutex<Option<(Instant, Vec<Worktree>)>>,
     /// The MCP process watches and answers but leaves the full scan to the app when one runs.
     pub headless: bool,
 }
@@ -158,6 +164,8 @@ impl Hub {
             started: AtomicBool::new(false),
             last_done: Mutex::new(None),
             snapshot_age: Mutex::new(None),
+            history: Mutex::new(History::load(&history::file())),
+            worktrees: Mutex::new(None),
             headless,
         });
         hub.spawn_flusher();
@@ -459,7 +467,9 @@ impl Hub {
             hub.upsert(disko_memory::rules::static_findings(&rules, &home, 200));
         });
         self.start_watch();
-        if self.engine.needs_scan() {
+        // Without any history, one full scan tells what's new from the files' creation dates.
+        let no_history = !self.headless && self.history().notes.is_empty();
+        if self.engine.needs_scan() || no_history {
             self.clone_and_scan();
         } else {
             // Up to date from the snapshot + FSEvents replay: findings still need the probes and
@@ -467,7 +477,10 @@ impl Hub {
             let hub = self.clone();
             std::thread::spawn(move || hub.run_probes());
             let hub = self.clone();
-            std::thread::spawn(move || hub.rematch_from_snapshot());
+            std::thread::spawn(move || {
+                hub.rematch_from_snapshot();
+                hub.tree_probes();
+            });
         }
         let hub = self.clone();
         std::thread::spawn(move || hub.background_loop());
@@ -507,6 +520,7 @@ impl Hub {
             self.rematch_from_snapshot();
             let _ = probes.join();
         }
+        self.tree_probes();
         self.flush();
     }
 
@@ -531,6 +545,133 @@ impl Hub {
     fn run_probes(&self) {
         let clutter = self.clutter();
         clutter.probes(&|list| self.upsert(list));
+    }
+
+    /// What only shows once the whole disk is known: Xcode builds outside DerivedData, and Git's
+    /// worktrees wherever they are.
+    fn tree_probes(&self) {
+        let caches: Vec<std::path::PathBuf> = self.engine.dirs_named("ModuleCache.noindex").into_iter().map(Into::into).collect();
+        let builds = disko_clutter::probes::xcode::builds_elsewhere(&self.clutter(), &caches);
+        self.upsert(builds);
+        self.look_at_worktrees();
+    }
+
+    fn look_at_worktrees(&self) -> Vec<Worktree> {
+        let lists: Vec<std::path::PathBuf> = self
+            .engine
+            .dirs_named("worktrees")
+            .into_iter()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.parent().is_some_and(|g| g.join("HEAD").is_file() && g.join("objects").is_dir()))
+            .collect();
+        let size = |p: &Path| self.engine.size_of(&p.to_string_lossy()).map(|n| disko_clutter::util::Size { bytes: n.bytes, files: n.files, newest: n.newest });
+        let list = worktrees::find(&self.clutter(), &lists, &size);
+        let found = worktrees::findings(&list);
+        let gone: Vec<String> = {
+            let map = self.findings.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.values().filter(|f| f.rule == worktrees::RULE && !found.iter().any(|x| x.id == f.id)).map(|f| f.id.clone()).collect()
+        };
+        self.drop_findings(&gone);
+        self.upsert(found);
+        *self.worktrees.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), list.clone()));
+        list
+    }
+
+    /// Every Git worktree with its state; looked at again when the last look is a minute old.
+    /// Ones on the keep list say so and can't be picked.
+    pub fn worktrees(&self) -> Vec<Worktree> {
+        let last = self.worktrees.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let mut list = match last {
+            Some((at, l)) if at.elapsed() < Duration::from_secs(60) => l,
+            _ => self.look_at_worktrees(),
+        };
+        list.retain(|w| Path::new(&w.path).exists());
+        let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let keep = store.keep();
+        for w in list.iter_mut().filter(|w| keep.kept_by(&w.path).is_some()) {
+            w.state = worktrees::State::Kept;
+            w.note = "On your keep list".into();
+            w.finding = None;
+        }
+        list
+    }
+
+    fn history(&self) -> std::sync::MutexGuard<'_, History> {
+        self.history.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn folders_now(&self) -> BTreeMap<String, u64> {
+        self.engine.folders_over(history::MIN_FOLDER, history::DEPTH).into_iter().collect()
+    }
+
+    /// Write down free space and folder sizes when it's time to. Only the app does, never the MCP
+    /// process or the command line.
+    fn take_notes(&self, scanned: bool) {
+        if self.headless || self.snapshot_age().is_none() || self.is_scanning() {
+            return;
+        }
+        let now = disko_memory::now();
+        let mut h = self.history();
+        let mut changed = h.note_free(now, disko_engine::free_space());
+        if scanned || h.wants_note(now) {
+            let folders = self.folders_now();
+            if scanned {
+                h.estimate(now, &folders, &|since| self.engine.added_since(since, history::MIN_FOLDER));
+                changed = true;
+            }
+            if h.wants_note(now) {
+                h.note(now, folders);
+                changed = true;
+            }
+        }
+        if changed {
+            h.save(&history::file());
+        }
+    }
+
+    /// What arrived per hour in the last 30 days and is still there, by kind.
+    pub fn timeline(&self) -> crate::timeline::Timeline {
+        crate::timeline::timeline(&self.engine, &disko_core::paths::home().to_string_lossy(), disko_memory::now())
+    }
+
+    /// The things that arrived between two moments, largest first.
+    pub fn added(&self, from: i64, to: i64) -> Vec<crate::timeline::Row> {
+        let findings = self.all_findings();
+        let keep = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).keep().clone();
+        let procs = self.clutter().procs();
+        // Small things only when there's little: enough rows to explain the span, not thousands.
+        let total: u64 = self.engine.added_since(from, 0).iter().filter(|(p, _)| p == "/").map(|x| x.1).sum();
+        let min = (total / 400).clamp(5_000_000, 100_000_000);
+        let mut rows = crate::timeline::added(&self.engine, &disko_core::paths::home().to_string_lossy(), from, to, min, &findings, &|p| {
+            if keep.kept_by(p).is_some() {
+                return Some("On your keep list".into());
+            }
+            if keep.is_kept(p) {
+                return Some("Something in it is on your keep list".into());
+            }
+            in_use(&procs, p)
+        });
+        rows.truncate(300);
+        rows
+    }
+
+    /// Free space over time and what grew in the last days.
+    pub fn changes(&self) -> history::Changes {
+        if self.headless {
+            *self.history() = History::load(&history::file());
+        } else {
+            self.take_notes(false);
+        }
+        let folders = self.folders_now();
+        let findings: Vec<Finding> = self.visible_findings().into_iter().filter(|f| f.busy.is_none() && !matches!(f.action, Action::Inspect)).collect();
+        let removable = |p: &str| {
+            let inside = |x: &str| x == p || x.strip_prefix(p).is_some_and(|r| r.starts_with('/'));
+            let hits: Vec<&Finding> = findings.iter().filter(|f| !f.paths.is_empty() && f.paths.iter().all(|x| inside(x))).collect();
+            (hits.iter().map(|f| f.bytes).sum(), hits.iter().map(|f| f.id.clone()).collect())
+        };
+        let home = disko_core::paths::home().to_string_lossy().to_string();
+        let h = self.history().clone();
+        h.changes(disko_memory::now(), &home, &folders, &removable)
     }
 
     fn clone_and_scan(&self) {
@@ -588,6 +729,9 @@ impl Hub {
                     *hub.progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = p.clone();
                     (hub.emit)("scan:progress", json!(p));
                     (hub.emit)("volume", json!(hub.engine.volume()));
+                    hub.take_notes(true);
+                    hub.tree_probes();
+                    (hub.emit)("changes", Value::Null);
                 }
                 if let Err(e) = res {
                     eprintln!("disko: scan failed: {e}");
@@ -620,6 +764,9 @@ impl Hub {
             tick += 1;
             if tick.is_multiple_of(5) {
                 self.recheck_blocked();
+            }
+            if tick.is_multiple_of(200) {
+                self.take_notes(false);
             }
             let changed = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refresh();
             if changed {
@@ -818,7 +965,13 @@ impl Hub {
             self.clutter().clean(&findings, &is_kept, &mut |_, _, _| {})
         };
         result.skipped.extend(storage_skipped);
+        let procs = if paths.is_empty() { None } else { Some(self.clutter().fresh_procs()) };
         for p in paths {
+            // A program that works in a folder would lose it under its feet.
+            if let Some(why) = procs.as_ref().and_then(|x| in_use(x, p)) {
+                result.skipped.push(CleanFailure { path: p.clone(), error: why });
+                continue;
+            }
             if is_kept(p) {
                 result.skipped.push(CleanFailure { path: p.clone(), error: "On your keep list.".into() });
                 continue;
@@ -1197,6 +1350,12 @@ impl Hub {
             }
         }
     }
+}
+
+/// A program runs from this folder or works in it.
+fn in_use(procs: &disko_clutter::procs::Procs, path: &str) -> Option<String> {
+    let p = Path::new(path);
+    procs.cwd_inside(p).or_else(|| procs.exe_inside(p)).map(|x| format!("{} is using it", disko_clutter::procs::who(x)))
 }
 
 /// One session to delete (from the Agents page).

@@ -73,7 +73,7 @@ mod watch;
 
 
 use disko_core::{bulk, Category, Matched, ScanProgress, TreeNode, VolumeInfo, WalkMatcher};
-use std::collections::{BTreeSet, BinaryHeap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -180,6 +180,21 @@ pub struct Engine {
     matcher: Mutex<Option<Arc<dyn WalkMatcher>>>,
     resumable: AtomicBool,
     vcache: Mutex<volume::Cache>,
+}
+
+/// Something that arrived in a span of time (see [`Engine::added_items`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Added {
+    pub path: String,
+    /// "dir" | "file" | "other" (small files in a folder that also has older ones).
+    pub kind: &'static str,
+    /// Bytes that arrived, and the size now.
+    pub added: u64,
+    pub bytes: u64,
+    /// (Nearly) everything in it arrived then: it can go as one.
+    pub whole: bool,
+    /// When most of it arrived (unix seconds, start of that hour).
+    pub at: i64,
 }
 
 struct NoMatch;
@@ -500,6 +515,105 @@ impl Engine {
                 }
             }
             top_k(limit, cand.into_iter()).into_iter().map(|i| t.flat(i)).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Every folder of at least `min` bytes with its size, not deeper than `depth` levels and
+    /// without looking inside app bundles: what Disko remembers to tell what grew later.
+    pub fn folders_over(&self, min: u64, depth: usize) -> Vec<(String, u64)> {
+        self.with_view(|t| {
+            let mut out = Vec::new();
+            let mut stack: Vec<(u32, String, usize)> = vec![(0, t.root.trim_end_matches('/').to_string(), 0)];
+            while let Some((i, p, d)) = stack.pop() {
+                out.push((if p.is_empty() { "/".to_string() } else { p.clone() }, t.bytes[i as usize]));
+                if d >= depth || p.ends_with(".app") {
+                    continue;
+                }
+                for c in t.children(i).filter(|&c| t.is_dir(c) && t.bytes[c as usize] >= min) {
+                    stack.push((c, format!("{p}/{}", t.name(c)), d + 1));
+                }
+            }
+            out
+        })
+        .unwrap_or_default()
+    }
+
+    /// Folders with exactly this name, anywhere on the disk.
+    pub fn dirs_named(&self, name: &str) -> Vec<String> {
+        self.with_view(|t| (1..t.len() as u32).filter(|&i| !t.is_dead(i) && t.is_dir(i) && t.name(i) == name).map(|i| t.path(i)).collect()).unwrap_or_default()
+    }
+
+    /// Every folder that got at least `min` bytes of new files since `since` (at most 30 days
+    /// back), with how much.
+    pub fn added_since(&self, since: i64, min: u64) -> Vec<(String, u64)> {
+        let from = (since.max(0) / HOUR) as u32;
+        self.with_view(|t| t.arrived(from..u32::MAX).into_iter().filter(|(i, b)| *b >= min && t.is_dir(*i)).map(|(i, b)| (t.path(i), b)).collect()).unwrap_or_default()
+    }
+
+    /// What arrived per hour in each of `roots` (every file counts for the root closest above it):
+    /// (index in `roots`, start of the hour in unix seconds, bytes), oldest first.
+    pub fn added_by_hour(&self, roots: &[String], since: i64) -> Vec<(usize, i64, u64)> {
+        let from = (since.max(0) / HOUR) as u32;
+        self.with_view(|t| {
+            let owner: HashMap<u32, usize> = roots.iter().enumerate().filter_map(|(k, r)| t.lookup(r).map(|i| (i, k))).collect();
+            let mut sums: std::collections::BTreeMap<(u32, usize), u64> = Default::default();
+            for (i, hours) in &t.born {
+                let mut at = *i;
+                while at != NONE && !owner.contains_key(&at) {
+                    at = t.parent[at as usize];
+                }
+                let Some(k) = owner.get(&at) else { continue };
+                for (h, b) in hours.iter().filter(|(h, _)| *h >= from) {
+                    *sums.entry((*h, *k)).or_default() += b;
+                }
+            }
+            sums.into_iter().map(|((h, k), b)| (k, h as i64 * HOUR, b)).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// What arrived between two moments, as things a person can recognise and remove: a folder when
+    /// (nearly) all of it is from then, otherwise what is new inside it. Folders in `open` are never
+    /// one thing themselves. Largest first, nothing below `min`, none inside another.
+    pub fn added_items(&self, from: i64, to: i64, open: &[String], min: u64) -> Vec<Added> {
+        let hours = (from.max(0) / HOUR) as u32..(to.max(0) as u64).div_ceil(HOUR as u64) as u32;
+        self.with_view(|t| {
+            let sums = t.arrived(hours.clone());
+            let open: HashSet<u32> = open.iter().filter_map(|p| t.lookup(p)).collect();
+            // The hour with the most new bytes at or below a node.
+            let peak = |i: u32| {
+                let mut by: HashMap<u32, u64> = HashMap::new();
+                for x in t.subtree(i) {
+                    for (h, b) in t.born.get(&x).into_iter().flatten().filter(|(h, _)| hours.contains(h)) {
+                        *by.entry(*h).or_default() += b;
+                    }
+                }
+                by.into_iter().max_by_key(|(h, b)| (*b, *h)).map(|(h, _)| h as i64 * HOUR).unwrap_or(from)
+            };
+            let mut out = Vec::new();
+            let mut stack = vec![0u32];
+            while let Some(i) = stack.pop() {
+                let (added, bytes) = (sums.get(&i).copied().unwrap_or(0), t.bytes[i as usize]);
+                if added < min.max(1) {
+                    continue;
+                }
+                let row = |kind, added, whole| Added { path: t.path(i), kind, added, bytes, whole, at: peak(i) };
+                if !t.is_dir(i) {
+                    out.push(row("file", added, true));
+                } else if !open.contains(&i) && added >= bytes / 100 * 98 {
+                    out.push(row("dir", added, true));
+                } else {
+                    let big: Vec<u32> = t.children(i).filter(|c| sums.get(c).copied().unwrap_or(0) >= min.max(1)).collect();
+                    let rest = added - big.iter().map(|c| sums[c]).sum::<u64>().min(added);
+                    if rest >= min.max(1) {
+                        out.push(row("other", rest, false));
+                    }
+                    stack.extend(big);
+                }
+            }
+            out.sort_by(|a, b| b.added.cmp(&a.added));
+            out
         })
         .unwrap_or_default()
     }
@@ -833,6 +947,8 @@ fn diff(t: &mut Tree, idx: u32, dir_path: &str, l: &bulk::Listing, scope: &Scope
     let (mut own_b, mut own_f, mut own_n) = (0u64, 0u32, 0u32);
     let mut siblings: Option<Vec<&str>> = None;
     let mut links_here = HashSet::new();
+    let now = now_secs() as i64;
+    let mut born: std::collections::BTreeMap<u32, u64> = Default::default();
     for e in &l.ents {
         if e.err != 0 {
             continue;
@@ -894,6 +1010,7 @@ fn diff(t: &mut Tree, idx: u32, dir_path: &str, l: &bulk::Listing, scope: &Scope
                                 let older = n < t.own_newest[cu];
                                 t.own_bytes[cu] = bytes;
                                 t.own_newest[cu] = n;
+                                t.set_born(c, born_hour(e.birth, now).map(|h| (h, bytes)).into_iter().collect());
                                 t.add_up(c, d, 0, n);
                                 if older {
                                     t.renew_up(c);
@@ -913,6 +1030,7 @@ fn diff(t: &mut Tree, idx: u32, dir_path: &str, l: &bulk::Listing, scope: &Scope
                     t.own_bytes[cu] = bytes;
                     t.own_files[cu] = 1;
                     t.own_newest[cu] = n;
+                    t.set_born(c, born_hour(e.birth, now).map(|h| (h, bytes)).into_iter().collect());
                     t.add_up(c, bytes as i64, 1, n);
                     if !in_match {
                         if let Some(tag) = matcher.on_file(&dir.join(name), name, bytes, e.mtime) {
@@ -923,6 +1041,9 @@ fn diff(t: &mut Tree, idx: u32, dir_path: &str, l: &bulk::Listing, scope: &Scope
                         }
                     }
                 } else {
+                    if let (Some(h), true) = (born_hour(e.birth, now), bytes > 0) {
+                        *born.entry(h).or_default() += bytes;
+                    }
                     own_b += bytes;
                     own_f += 1;
                     own_n = own_n.max(n);
@@ -935,6 +1056,7 @@ fn diff(t: &mut Tree, idx: u32, dir_path: &str, l: &bulk::Listing, scope: &Scope
         dirty = true;
         gone.extend(t.remove(c));
     }
+    t.set_born(idx, born.into_iter().collect());
     let u = idx as usize;
     if t.own_bytes[u] != own_b || t.own_files[u] != own_f || t.own_newest[u] != own_n {
         dirty = true;

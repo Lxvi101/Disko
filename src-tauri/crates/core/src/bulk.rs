@@ -9,6 +9,7 @@ use std::{ffi::CString, io, os::unix::ffi::OsStrExt, path::Path};
 const ATTR_CMN_NAME: u32 = 0x0000_0001;
 const ATTR_CMN_DEVID: u32 = 0x0000_0002;
 const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
+const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
 const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
 const ATTR_CMN_FILEID: u32 = 0x0200_0000;
 const ATTR_CMN_ERROR: u32 = 0x2000_0000;
@@ -59,6 +60,8 @@ pub struct Ent {
     pub dev: u64,
     pub ino: u64,
     pub mtime: i64,
+    /// When the file was created here (0 = unknown). A clone or copy counts as new.
+    pub birth: i64,
     pub alloc: u64,
     pub nlink: u32,
     /// APFS clone bookkeeping: the data stream id (equal for pure clones) and EF_* flags.
@@ -122,7 +125,7 @@ pub fn list(dir: &Path, out: &mut Listing) -> io::Result<()> {
 
     let mut req: libc::attrlist = unsafe { std::mem::zeroed() };
     req.bitmapcount = 5;
-    req.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME | ATTR_CMN_FILEID | ATTR_CMN_ERROR;
+    req.commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_CRTIME | ATTR_CMN_MODTIME | ATTR_CMN_FILEID | ATTR_CMN_ERROR;
     req.dirattr = ATTR_DIR_MOUNTSTATUS;
     req.fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE;
     // With FSOPT_ATTR_CMN_EXTENDED the fork group carries extended common attributes (packed in
@@ -154,6 +157,8 @@ pub fn list(dir: &Path, out: &mut Listing) -> io::Result<()> {
                 let name_ref: libc::attrreference_t = rd(&buf, &mut at);
                 let dev: i32 = rd(&buf, &mut at);
                 let objtype: u32 = rd(&buf, &mut at);
+                let birth_s: i64 = rd(&buf, &mut at);
+                let _birth_ns: i64 = rd(&buf, &mut at);
                 let mtime_s: i64 = rd(&buf, &mut at);
                 let _mtime_ns: i64 = rd(&buf, &mut at);
                 let ino: u64 = rd(&buf, &mut at);
@@ -191,6 +196,7 @@ pub fn list(dir: &Path, out: &mut Listing) -> io::Result<()> {
                     dev: dev as u32 as u64,
                     ino,
                     mtime: mtime_s,
+                    birth: birth_s,
                     alloc: if file_attrs { alloc.max(0) as u64 } else { 0 },
                     nlink: if file_attrs { nlink } else { 1 },
                     clone_id: if ext_ok { clone_id } else { 0 },
@@ -233,6 +239,7 @@ fn list_slow(dir: &Path, out: &mut Listing) -> io::Result<()> {
                     dev: m.dev() as u64,
                     ino: m.ino(),
                     mtime: m.mtime(),
+                    birth: m.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0),
                     alloc: if kind == Kind::Dir { 0 } else { m.blocks() * 512 },
                     nlink: if kind == Kind::Dir { 1 } else { m.nlink() as u32 },
                     clone_id: 0,
@@ -241,7 +248,7 @@ fn list_slow(dir: &Path, out: &mut Listing) -> io::Result<()> {
                     err: 0,
                 });
             }
-            Err(e) => out.ents.push(Ent { name_at: at, name_len: len, kind: Kind::Other, mount: false, dev: 0, ino: 0, mtime: 0, alloc: 0, nlink: 1, clone_id: 0, ext_flags: 0, clones: 1, err: e.raw_os_error().unwrap_or(libc::EIO) }),
+            Err(e) => out.ents.push(Ent { name_at: at, name_len: len, kind: Kind::Other, mount: false, dev: 0, ino: 0, mtime: 0, birth: 0, alloc: 0, nlink: 1, clone_id: 0, ext_flags: 0, clones: 1, err: e.raw_os_error().unwrap_or(libc::EIO) }),
         }
     }
     Ok(())

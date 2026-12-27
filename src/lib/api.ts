@@ -1,8 +1,8 @@
 // The only place the UI talks to the app. In a plain browser (no Tauri) everything is served by
 // `mock.ts`, a fake Mac, so `bun run dev` shows the whole app.
 import type {
-  AgentTool, AppInfo, CloudPlace, Game, LargeFile, MenubarSettings, AppStorage, BootInfo, CleanFailure, CleanResult, Events, Finding, McpClient, Memory,
-  MemoryOp, Trashed, TreeNode,
+  AgentTool, AppInfo, Changes, CloudPlace, Game, LargeFile, MenubarSettings, AppStorage, BootInfo, CleanFailure, CleanResult, Events, Finding, McpClient, Memory,
+  MemoryOp, Timeline, Trashed, TreeNode, Worktree, Arrived,
 } from './types';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -49,6 +49,11 @@ export const api = {
   icon: (key: string, size: number) => call<string | null>('icon', { key, size }),
   mcpStatus: () => call<McpClient[]>('mcp_status'),
   mcpInstall: (client: string) => call<McpClient[]>('mcp_install', { client }),
+  changes: () => call<Changes>('changes'),
+  timeline: () => call<Timeline>('timeline'),
+  /** What arrived between two moments (unix s), largest first. */
+  added: (from: number, to: number) => call<Arrived[]>('added', { from, to }),
+  worktrees: () => call<Worktree[]>('worktrees'),
   largeFiles: (minBytes = 100_000_000, limit = 400) => call<LargeFile[]>('large_files', { minBytes, limit }),
   cloudPlaces: () => call<CloudPlace[]>('cloud_places'),
   /** Keep files only in the cloud: frees the local copy, deletes nothing. */

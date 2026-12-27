@@ -5,7 +5,7 @@ use disko_core::bulk::{self, Kind, Listing};
 use crate::tree::*;
 use crate::EngineEvent;
 use disko_core::{Matched, WalkMatcher};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -326,6 +326,8 @@ impl<'a> Walk<'a> {
         let mut links: Vec<usize> = Vec::new();
         let mut subdirs: Vec<SubDir> = Vec::new();
         let mut siblings: Option<Vec<&str>> = None;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let mut born: BTreeMap<u32, u64> = BTreeMap::new();
         for (i, e) in l.ents.iter().enumerate() {
             if e.err != 0 {
                 continue;
@@ -352,6 +354,9 @@ impl<'a> Walk<'a> {
                     } else if e.alloc >= min && e.kind == Kind::File {
                         kept.push(KeptFile { ent: i, bytes: e.alloc, tag: None });
                     } else {
+                        if let Some(h) = born_hour(e.birth, now) {
+                            *born.entry(h).or_default() += e.alloc;
+                        }
                         own_b += e.alloc;
                         own_f += 1;
                         own_n = own_n.max(secs(e.mtime));
@@ -384,6 +389,9 @@ impl<'a> Walk<'a> {
                 let tag = if job.in_match { None } else { self.matcher.on_file(&job.path.join(name), name, bytes, e.mtime) };
                 kept.push(KeptFile { ent: i, bytes, tag });
             } else {
+                if let (Some(h), true) = (born_hour(e.birth, now), bytes > 0) {
+                    *born.entry(h).or_default() += bytes;
+                }
                 own_b += bytes;
                 own_f += 1;
                 own_n = own_n.max(secs(e.mtime));
@@ -394,6 +402,7 @@ impl<'a> Walk<'a> {
         t.own_bytes[d] += own_b;
         t.own_files[d] += own_f;
         t.own_newest[d] = t.own_newest[d].max(own_n);
+        t.set_born(job.idx, born.into_iter().filter(|(_, b)| *b > 0).collect());
         for k in &kept {
             let e = &l.ents[k.ent];
             let c = t.add_child(job.idx, l.name(e), F_FILE);
@@ -405,6 +414,7 @@ impl<'a> Walk<'a> {
             t.bytes[cu] = k.bytes;
             t.files[cu] = 1;
             t.newest[cu] = n;
+            t.set_born(c, born_hour(e.birth, now).map(|h| (h, k.bytes)).into_iter().collect());
             add_b += k.bytes;
             add_f += 1;
             add_n = add_n.max(n);

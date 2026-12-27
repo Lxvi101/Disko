@@ -529,3 +529,80 @@ fn apfs_clones_count_once() {
     let b = e.tree(None, 0).unwrap().bytes;
     assert!(b >= one / 2, "{} vs {}", b, one);
 }
+
+#[test]
+fn folders_by_name_and_size() {
+    let f = fixture("named");
+    write(&f.root.join("a/repo/.git/worktrees/x/HEAD"), 10);
+    write(&f.root.join("a/big/file"), 3 * 1024 * 1024);
+    write(&f.root.join("a/Tool.app/Contents/file"), 3 * 1024 * 1024);
+    let e = engine(&f);
+    let ev = Arc::new(Events::default());
+    scan(&e, Rules::new(), &ev);
+    let root = std::fs::canonicalize(&f.root).unwrap().to_string_lossy().to_string();
+    assert_eq!(e.dirs_named("worktrees"), vec![format!("{root}/a/repo/.git/worktrees")]);
+    let mut over: Vec<String> = e.folders_over(1024 * 1024, 7).into_iter().map(|(p, _)| p.replace(&root, "~")).collect();
+    over.sort();
+    // An app is one thing: nothing below it is listed.
+    assert_eq!(over, vec!["~", "~/a", "~/a/Tool.app", "~/a/big"]);
+}
+
+/// Make a file look created `days` ago (setting an older modification time moves its birth back).
+fn age(p: &Path, days: u64) {
+    let t = std::time::SystemTime::now() - Duration::from_secs(days * 86400);
+    std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+}
+
+#[test]
+fn knows_what_arrived_when_and_keeps_it_current() {
+    let f = fixture("born");
+    write(&f.root.join("old/keep"), 4 * MIB);
+    write(&f.root.join("old/small"), 100_000);
+    write(&f.root.join("proj/before"), 3 * MIB);
+    for p in ["old/keep", "old/small", "proj/before"] {
+        age(&f.root.join(p), 40);
+    }
+    write(&f.root.join("proj/three-days"), 2 * MIB);
+    age(&f.root.join("proj/three-days"), 3);
+    write(&f.root.join("tmp/build/a"), 5 * MIB);
+    write(&f.root.join("tmp/build/b"), 200_000);
+    let e = engine(&f);
+    let ev = Arc::new(Events::default());
+    scan(&e, Rules::new(), &ev);
+    let root = f.root.to_string_lossy().to_string();
+    let short = |p: &str| p.replace(&root, "~");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let (day, soon) = (86_400, now + 3600);
+    let roots = vec![root.clone(), format!("{root}/tmp")];
+    let sum = |e: &Engine, k: usize| e.added_by_hour(&roots, now - 30 * day).iter().filter(|x| x.0 == k).map(|x| x.2).sum::<u64>();
+    assert_eq!(sum(&e, 0), 2 * MIB as u64, "only what's younger than a month, by the closest root");
+    assert!(sum(&e, 1) >= 5 * MIB as u64 + 200_000);
+
+    // The whole build folder is new and is one thing; in the older project only the new file is.
+    let items = |e: &Engine, from: i64, to: i64| e.added_items(from, to, &roots, MIB as u64).into_iter().map(|a| (short(&a.path), a.kind, a.whole)).collect::<Vec<_>>();
+    assert_eq!(items(&e, now - 7 * day, soon), vec![("~/tmp/build".to_string(), "dir", true), ("~/proj/three-days".to_string(), "file", true)]);
+    assert_eq!(items(&e, now - 4 * day, now - 2 * day), vec![("~/proj/three-days".to_string(), "file", true)]);
+    let since: Vec<String> = e.added_since(now - day, MIB as u64).iter().map(|x| short(&x.0)).collect();
+    assert!(since.contains(&"~/tmp/build".to_string()) && !since.contains(&"~/proj".to_string()), "{since:?}");
+
+    // A project that is mostly new still has older work in it: only its new parts are listed.
+    write(&f.root.join("app/src"), 500_000);
+    age(&f.root.join("app/src"), 40);
+    write(&f.root.join("app/target/bin"), 8 * MIB);
+    e.refresh(std::slice::from_ref(&root), &*Rules::new(), &*ev.sink());
+    let new = items(&e, now - day, soon);
+    assert!(new.contains(&("~/app/target".to_string(), "dir", true)) && !new.iter().any(|x| x.0 == "~/app"), "{new:?}");
+    std::fs::remove_dir_all(f.root.join("app")).unwrap();
+    e.refresh(std::slice::from_ref(&root), &*Rules::new(), &*ev.sink());
+
+    // Kept through a save and load, and updated without a new scan.
+    e.save_snapshot().unwrap();
+    let again = engine(&f);
+    again.load_snapshot().unwrap();
+    assert_eq!(items(&again, now - 7 * day, soon), items(&e, now - 7 * day, soon));
+    std::fs::remove_dir_all(f.root.join("tmp/build")).unwrap();
+    write(&f.root.join("proj/late"), 3 * MIB);
+    e.refresh(&[format!("{root}/tmp"), format!("{root}/proj")], &*Rules::new(), &*ev.sink());
+    assert_eq!(items(&e, now - day, soon), vec![("~/proj/late".to_string(), "file", true)]);
+    assert_eq!(sum(&e, 1), 0);
+}

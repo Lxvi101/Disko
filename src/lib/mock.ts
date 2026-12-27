@@ -4,8 +4,7 @@
 // memory and MCP clients. Nothing here touches the real disk.
 import type {
   AgentProject, AgentSession, AgentTool, AppInfo, AppStorage, BootInfo, Category, CleanResult, CloudPlace, Events, Finding, Game, LargeFile,
-  HiddenSpace, McpClient, Memory, MemoryOp, ScanProgress, Trashed, TreeNode, VolumeInfo,
-} from './types';
+  HiddenSpace, McpClient, Memory, MemoryOp, ScanProgress, Trashed, TreeNode, VolumeInfo, Changes, Worktree, Timeline, Arrived } from './types';
 
 const HOME = '/Users/alex';
 const NOW = Math.floor(Date.now() / 1000);
@@ -333,6 +332,7 @@ function startScan() {
   scanStart = performance.now();
   scanDone = false;
   emitted.clear();
+  seedTrees();
   defs = findingDefs();
   const pending = new Set(defs.map((_, i) => i));
   const tickProgress = () => {
@@ -744,6 +744,52 @@ function mockGames(): Game[] {
   ];
 }
 
+// ---------- what changed, worktrees ----------
+const REPO = `${HOME}/Documents/Projects/MealClub`;
+const TREES: Worktree[] = ([
+  ['feature/scanner', 'finished', 0.61, 3, 'In main, nothing unsaved'], ['fix/no-blink', 'finished', 0.58, 2, 'In main, nothing unsaved'],
+  ['feature/note-versions', 'finished', 0.49, 6, 'In main, nothing unsaved'], ['perf/dense-pages', 'finished', 0.33, 9, 'In main, nothing unsaved'],
+  ['design/note-motion', 'active', 0.31, 0, 'node (T3 Code) is using it'], ['feature/launch', 'unsaved', 0.44, 2, '3 unsaved changes'],
+  ['feature/store', 'unmerged', 0.42, 1, 'Pushed, not merged'], ['try/ink', 'unpushed', 0.2, 12, '2 commits not pushed'],
+] as [string, Worktree['state'], number, number, string][]).map(([name, state, gb, ago, note], i) => ({
+  path: `${HOME}/.t3/worktrees/MealClub/t3-${i}`, name, repo: i < 6 ? REPO : `${HOME}/Documents/Projects/atlas`, repo_name: i < 6 ? 'MealClub' : 'atlas', tool: i % 4 === 3 ? 'Codex' : 'T3 Code',
+  bytes: gb * GB, last_used: NOW - ago * 86400, state, note, finding: state === 'finished' ? `agents.worktree:${i}` : undefined,
+}));
+function seedTrees() {
+  for (const w of TREES) {
+    if (w.finding) emitted.set(w.finding, { id: w.finding, rule: 'agents.worktree', category: 'agent-data', title: `${w.repo_name} · ${w.name}`, detail: `${w.tool} worktree`, icon: 'branch', paths: [w.path], bytes: w.bytes, last_used: w.last_used, safety: 'review', action: { type: 'command', argv: [], label: 'git worktree remove' }, regrows: false, why: w.note });
+  }
+}
+const KIND_TITLES = ['Temporary files', 'Xcode & simulators', 'Coding agents', 'Caches & tools', 'Projects', 'Apps & their data', 'Your files', 'macOS & other'];
+const HOUR0 = Math.floor(NOW / 3600) * 3600;
+let ARRIVED: Arrived[] | null = null;
+function arrived(): Arrived[] {
+  if (ARRIVED) return ARRIVED;
+  const names: [string, string][] = [['meal-build', '/private/tmp'], ['MealClub', `${HOME}/Library/Developer/Xcode/DerivedData`], ['feature-scanner', `${HOME}/.t3/worktrees/MealClub`], ['_cacache', `${HOME}/.npm`], ['atlas', `${HOME}/Documents/Projects`], ['Ardia.app', '/Applications'], ['Study material', `${HOME}/Downloads`], ['AssetsV2', '/System/Library']];
+  const w = location.hash === '#tiny' ? [1.6, 0.0001, 0.0001, 0.0001, 0.5, 0.0001, 0.3, 0.0001] : [1.6, 1.5, 0.9, 0.55, 0.5, 0.35, 0.3, 0.12];
+  ARRIVED = Array.from({ length: 150 }, (_, i) => {
+    const kind = Math.min(7, Math.floor(rnd() ** 1.5 * 8));
+    const ago = Math.floor(rnd() ** 1.7 * 30 * 24);
+    const b = Math.max(0.05 * Math.min(1, w[kind] * 10), w[kind] * rnd() ** 2 * 5) * GB;
+    return { path: `${names[kind][1]}/${names[kind][0]}-${i}`, title: `${names[kind][0]} ${i}`, kind, added: b, bytes: b, at: HOUR0 - ago * 3600, whole: i % 9 !== 0, note: kind === 7 ? 'macOS needs it' : i % 9 === 0 ? 'Mixed with older files. Open the folder to pick' : undefined };
+  });
+  return ARRIVED;
+}
+function mockTimeline(): Timeline {
+  const m = new Map<string, [number, number, number]>();
+  for (const a of arrived()) { const k = `${a.kind}:${a.at}`; const e = m.get(k) ?? [a.kind, a.at, 0]; e[2] += a.added; m.set(k, e); }
+  return { kinds: KIND_TITLES.map((title) => ({ id: title, title })), added: [...m.values()].sort((a, b) => a[1] - b[1]) };
+}
+function mockChanges(): Changes {
+  const row = (title: string, path: string, icon: string, grew: number, can: number) => ({ title, path, icon, grew: grew * GB, bytes: grew * 1.4 * GB, removable: can * GB, findings: can ? [...emitted.values()].filter((f) => !f.busy).slice(0, 2).map((f) => f.id) : [] });
+  const rows = [
+    row('Temporary files', '/private/tmp', 'folder', 19.4, 8), row('Simulators', `${HOME}/Library/Developer/CoreSimulator`, 'xcode', 11.9, 0), row('Xcode builds', `${HOME}/Library/Developer/Xcode/DerivedData`, 'xcode', 10.8, 9),
+    row('T3 worktrees', `${HOME}/.t3/worktrees`, 'branch', 10.1, 2), row('Device installs', `${HOME}/Library/Containers/com.apple.CoreDevice.CoreDeviceService`, 'xcode', 2.9, 0), row('Codex', `${HOME}/.codex`, 'codex', 1.7, 0),
+  ];
+  const period = (days: number, f: number) => ({ days, since: NOW - days * 86400, estimated: days > 1, grew: rows.reduce((a, r) => a + r.grew * f, 0), rows: rows.map((r) => ({ ...r, grew: r.grew * f })) });
+  return { free: Array.from({ length: 90 }, (_, i) => [NOW - (90 - i) * 3600, (i < 6 ? 78 + i : 84 - i * 0.62 + Math.sin(i / 3) * 6) * GB] as [number, number]), periods: [period(1, 0.3), period(3, 0.8), period(7, 1)] };
+}
+
 // ---------- invoke ----------
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let booted = false;
@@ -772,7 +818,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
       return r(out.sort((a, b) => b.bytes - a.bytes).slice(0, args.limit ?? 50));
     }
     case 'clutter': return r([...emitted.values()].filter((f) => !f.paths.length || !f.paths.every((p) => memory.keep.some((k) => p === k.pattern || p.startsWith(k.pattern + '/')))));
-    case 'clean': return r(clean(args.ids ?? [], args.paths ?? []));
+    case 'clean': ARRIVED = arrived().filter((a) => !(args.paths ?? []).includes(a.path)); return r(clean(args.ids ?? [], args.paths ?? []));
     case 'undo': return r(undo(args.trashed ?? []));
     case 'apps': return r(apps());
     case 'app_storage': return r(appStorage(String(args.path)));
@@ -796,6 +842,10 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, any> = {})
     case 'icon': return r(mockIcon(String(args.key)));
     case 'mcp_status': return r(mcp);
     case 'mcp_install': mcp = mcp.map((c) => (c.id === args.client ? { ...c, connected: true } : c)); return r(mcp);
+    case 'changes': return r(mockChanges());
+    case 'timeline': return r(mockTimeline());
+    case 'added': return r(arrived().filter((a) => a.at + 3600 > args.from && a.at < args.to).sort((a, b) => b.added - a.added));
+    case 'worktrees': return r(TREES.filter((w) => !w.finding || emitted.has(w.finding)));
     case 'large_files': return r(mockLarge().filter((f) => f.bytes >= (args.minBytes ?? 100_000_000)));
     case 'cloud_places': return r(mockCloud());
     case 'offload': {

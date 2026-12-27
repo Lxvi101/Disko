@@ -12,6 +12,12 @@ installers that already did their job, coding-agent histories. Then it gets rid 
   deleted in one tap; anything that needs your judgment goes to the Trash with Undo. No pop-ups.
 - **See where the space went.** Sunburst, bubbles, blocks or a list. Even the space a file
   scan can't see (snapshots, macOS volumes, swap) is explained.
+- **What happened to my space?** The Overview shows free space over time, what grew in the last
+  days, and what to remove to get space back, best first.
+- **Timeline.** Everything that arrived in the last 30 days as one stream that widens as your disk
+  fills. Point at a moment, see exactly what came in, and take it out again.
+- **Worktrees.** Every Git worktree your coding agents left behind, by repository. Finished ones
+  go in one click through Git; ones with unsaved or unpushed work say so and stay.
 - **Deep, not superficial.** Old Node, Python and Rust toolchains nothing uses, superseded
   Claude Code and Codex releases, obsolete editor extensions, ZIPs already unpacked next to
   themselves, Xcode device symbols for iOS versions you no longer run, simulator runtimes,

@@ -690,3 +690,55 @@ fn trash_disko_filled_can_be_emptied_without_full_disk_access() {
     assert!(r.freed >= 2 * MB as u64 && r.failed.is_empty() && r.skipped.is_empty(), "{r:?}");
     assert_eq!(left, 0);
 }
+
+#[test]
+fn xcode_builds_outside_derived_data_and_device_installs() {
+    let fx = Fx::new("xcode-elsewhere");
+    let plist = r#"<?xml version="1.0"?><plist version="1.0"><dict><key>WorkspacePath</key><string>/gone/Meal.xcodeproj</string></dict></plist>"#;
+    let build = |rel: &str| {
+        fx.file(&format!("{rel}/Build/Products/app"), 2 * MB);
+        fx.file(&format!("{rel}/ModuleCache.noindex/x.pcm"), 10);
+        fs::write(fx.home.join(rel).join("info.plist"), plist).unwrap();
+        fx.home.join(rel).join("ModuleCache.noindex")
+    };
+    let elsewhere = build("work/derived");
+    let own = build("Library/Developer/Xcode/DerivedData/Meal-abcdefghijklmnopqrstuvwxyz");
+    // A module cache without Xcode's info.plist beside it: somebody else's folder.
+    fx.file("other/Build/app", 2 * MB);
+    let stray = fx.dir("other/ModuleCache.noindex");
+    let deltas = "Library/Containers/com.apple.CoreDevice.CoreDeviceService/Data/Library/Caches/AppInstallationBinaryDeltas";
+    fx.file(&format!("{deltas}/com.example.meal/abc/app"), 2 * MB);
+
+    let c = fx.clutter(vec![], vec![], vec![]);
+    let f = probes::xcode::builds_elsewhere(&c, &[elsewhere.clone(), own, stray]);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert_eq!((f[0].title.as_str(), f[0].safety, f[0].busy.clone()), ("Meal", Safety::Safe, None));
+    assert_eq!(f[0].paths, [fx.home.join("work/derived").to_string_lossy()]);
+    let d: Vec<Finding> = probes::xcode::probe(&c).into_iter().filter(|x| x.rule == "developer.install-deltas").collect();
+    assert_eq!((d.len(), d[0].title.as_str(), d[0].safety), (1, "meal", Safety::Safe));
+
+    // While something builds, only a folder it writes to is in use.
+    let xcodebuild = Proc { pid: 9, exe: "/usr/bin/xcodebuild".into(), name: "xcodebuild".into(), app: None, cwd: None };
+    let c = fx.clutter(vec![xcodebuild], vec![], vec![]);
+    let hot = probes::xcode::builds_elsewhere(&c, std::slice::from_ref(&elsewhere));
+    assert!(hot[0].busy.as_deref().unwrap().contains("is building"));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let mut dirs = vec![fx.home.join("work/derived")];
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            if e.path().is_dir() { dirs.push(e.path()) } else { fs::File::options().write(true).open(e.path()).unwrap().set_modified(old).unwrap() }
+        }
+        fs::File::open(&d).unwrap().set_modified(old).unwrap();
+    }
+    // A test run doesn't write to its build, but needs it.
+    let runner = Proc { pid: 8, exe: format!("/usr/bin/xcodebuild test-without-building -derivedDataPath {}/work/derived -quiet", fx.home.display()), name: "test runner".into(), app: None, cwd: None };
+    let tests = fx.clutter(vec![runner], vec![], vec![]);
+    let used = probes::xcode::builds_elsewhere(&tests, std::slice::from_ref(&elsewhere));
+    assert_eq!(used[0].busy.as_deref(), Some("A test run is using it"));
+    assert_eq!(tests.clean(&used, &|_| false, &mut |_, _, _| {}).removed.len(), 0);
+    let idle = probes::xcode::builds_elsewhere(&c, &[elsewhere]);
+    assert_eq!(idle[0].busy, None);
+    let r = c.clean(&idle, &|_| false, &mut |_, _, _| {});
+    assert_eq!(r.removed.len(), 1, "{r:?}");
+    assert!(!fx.home.join("work/derived").exists() && fx.home.join("work").exists());
+}

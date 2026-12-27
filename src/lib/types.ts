@@ -248,6 +248,8 @@ export interface Events {
   'tree:changed': { paths: string[] };
   volume: VolumeInfo;
   memory: Memory;
+  /** A scan finished: `changes` and `worktrees` have something new to say. */
+  changes: null;
   /** The menu bar popover just opened: refresh what it shows. */
   'popover:shown': null;
 }
@@ -304,6 +306,74 @@ export interface Game {
   /** Set: the launcher uninstalls it (Steam's own dialog). Unset: it goes to the Trash. */
   uninstall_url?: string;
   running: boolean;
+}
+
+/** One place that grew (`changes`). */
+export interface Grew {
+  path: string;
+  title: string;
+  icon: string;
+  grew: number;
+  /** Its size now. */
+  bytes: number;
+  /** What Disko can remove in there right now, and the findings that do it. */
+  removable: number;
+  findings: string[];
+}
+
+export interface Changes {
+  /** [unix seconds, free bytes], oldest first, about one an hour. */
+  free: [number, number][];
+  periods: {
+    /** 1, 3 or 7 */
+    days: number;
+    since: number;
+    /** From the files' creation dates, before Disko measured. */
+    estimated: boolean;
+    grew: number;
+    rows: Grew[];
+  }[];
+}
+
+/** What arrived per hour in the last 30 days and is still there (`timeline`). */
+export interface Timeline {
+  kinds: { id: string; title: string }[];
+  /** [index in `kinds`, start of the hour (unix s), bytes], oldest first. */
+  added: [number, number, number][];
+}
+
+/** One thing that arrived (`added`). */
+export interface Arrived {
+  path: string;
+  title: string;
+  kind: number;
+  added: number;
+  /** Its size now. */
+  bytes: number;
+  /** When most of it arrived. */
+  at: number;
+  /** All of it is from then. */
+  whole: boolean;
+  /** The finding that removes it; without one it goes to the Trash. */
+  finding?: string;
+  /** Why it can't go (from here). */
+  note?: string;
+}
+
+/** One Git worktree (`worktrees`). */
+export interface Worktree {
+  path: string;
+  /** Branch, or the folder name without one. */
+  name: string;
+  repo: string;
+  repo_name: string;
+  tool?: string;
+  bytes: number;
+  last_used?: number;
+  state: 'finished' | 'active' | 'unsaved' | 'unpushed' | 'unmerged' | 'kept';
+  note: string;
+  /** The finding that removes it (finished ones only). */
+  finding?: string;
 }
 
 export interface MenubarSettings { stay_running: boolean }

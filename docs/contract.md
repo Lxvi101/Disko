@@ -26,7 +26,8 @@ uses all crates. Build and test your crate alone: `cargo test -p disko-<name> -j
 owner's directory; ask the lead (in your final report) for core changes you need.
 
 Disko's own footprint: one snapshot in `~/Library/Caches/app.disko` (target < 50 MB for a
-full disk), settings/memory in `~/Library/Application Support/app.disko`. Nothing else.
+full disk), settings/memory in `~/Library/Application Support/app.disko` (with `history.json`: folder sizes every 6 h and free space
+every hour, thinned to two weeks). Nothing else.
 
 ## Removal model (no quarantine, no modals)
 
@@ -78,6 +79,10 @@ All return JSON matching `crates/core/src/types.rs` (camelCase is NOT used; fiel
 | `routine_run` | `{ id: string }` | `CleanResult` |
 | `reveal` / `open` / `quicklook` | `{ path }` | `null` |
 | `open_full_disk_access` | – | `null` (opens System Settings pane) |
+| `changes` | – | `{ free: [unix s, bytes][], periods: { days, since, estimated, grew, rows: Grew[] }[] }`: free space about once an hour, and what grew in the last 1, 3 and 7 days. `Grew` = `{ path, title, icon, grew, bytes, removable, findings }`; `findings` are the ids that can go from there now. `estimated`: from creation dates seen by a full scan, before Disko took notes. |
+| `timeline` | – | `{ kinds: { id, title }[], added: [kind, unix s, bytes][] }`: what arrived per hour in the last 30 days and is still there. Each file counts once, at its creation, for the kind of the closest known folder above it; APFS clones count 0. Kept live by the engine (`Tree::born`) and saved in the snapshot. |
+| `added` | `{ from: unix s, to: unix s }` | `Arrived[]` = `{ path, title, kind, added, bytes, at, whole, finding?, note? }`, largest first: a folder when (nearly) all of it arrived then, otherwise what's new inside it. `finding` removes it; without `finding` and `note` it goes to the Trash; `note` says why it stays. |
+| `worktrees` | – | `Worktree[]` = `{ path, name, repo, repo_name, tool?, bytes, last_used?, state, note, finding? }`: every linked Git worktree, found through the `.git/worktrees` folders the scan saw. `state`: `finished` (in the main branch, no changed, untracked or unusual ignored files, untouched for a day), `active`, `unsaved`, `unpushed`, `unmerged`, `kept`. Only finished ones have a finding (`agents.worktree`, `git worktree remove` without `--force`). |
 | `large_files` | `{ minBytes?: number, limit?: number }` | `LargeFile[]`: your biggest files from the tree (home + /Users/Shared; `~/Library` only for iCloud Drive and cloud folders; never inside app bundles, libraries, `.git`, container engines' data or tools' hidden databases). Kept files are left out. |
 | `cloud_places` | – | `CloudPlace[]`: iCloud Drive, every `~/Library/CloudStorage` account (Google Drive, Dropbox, OneDrive, Box …) and Photos libraries, with local vs cloud-only bytes (from `SF_DATALESS`, nothing is downloaded) and the biggest downloaded items |
 | `offload` | `{ paths: string[] }` (inside iCloud Drive or a cloud folder) | `CleanResult`: local copies evicted (`NSFileManager.evictUbiquitousItem`), files stay in the cloud. `freed` = local bytes given back, `removed` = fully offloaded paths, `failed` per file (e.g. not uploaded yet). Nothing is deleted. |
@@ -99,6 +104,8 @@ The menu bar item shows free space; left click opens the `popover` window (`inde
 `offload <path>…`; `--json` everywhere. It reads the app's snapshot (scans when there is none).
 `clean` follows the MCP rules: Trash or the owning tool's command, never permanent.
 
+`changes`, `added [--hours 24]` and `worktrees` print the same as the commands above.
+
 ## Events (app → frontend)
 
 | Event | Payload |
@@ -109,6 +116,7 @@ The menu bar item shows free space; left click opens the `popover` window (`inde
 | `clutter:remove` | `string[]` finding ids that no longer exist |
 | `tree:changed` | `{ paths: string[] }` folders whose totals changed (removal or FSEvents); refetch visible |
 | `volume` | `VolumeInfo` |
+| `changes` | `null`: a scan finished, `changes`, `timeline` and `worktrees` are new |
 | `memory` | `Memory` (changed, e.g. by an agent over MCP) |
 | `popover:shown` | `null`, to the popover window each time it opens |
 

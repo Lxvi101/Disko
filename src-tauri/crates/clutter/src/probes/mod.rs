@@ -4,8 +4,8 @@
 //! | probe | what |
 //! |---|---|
 //! | `packages` | npm, npx, pnpm (only unlinked store files), yarn, bun, cargo registry/git, Go build + module cache, Gradle, Maven, CocoaPods (cache + legacy specs repo), SwiftPM, pip, uv, Poetry, conda, Homebrew cache + old kegs (`brew cleanup`), orphaned brew deps (`brew autoremove`), electron/node-gyp/typescript download caches, Hugging Face/torch/whisper/Ollama models |
-//! | `xcode` | DerivedData per project, Xcode caches, old archives per app, device support (keeps newest per platform and recently used), unavailable simulators, unused simulator runtimes, staged runtime downloads, old Xcode copies |
-//! | `docker` | BuildKit cache, unused images (only when Docker/OrbStack is already running) |
+//! | `xcode` | DerivedData per project, app copies kept for device installs, Xcode caches, old archives per app, device support (keeps newest per platform and recently used), unavailable simulators, unused simulator runtimes, staged runtime downloads, old Xcode copies |
+//! | `docker` | BuildKit cache (also of buildx builders), unused images, space Kiri can hand back (only when Docker/OrbStack/Kiri is already running) |
 //! | `versions` | nvm/fnm/volta Node, pyenv, uv Python, rustup toolchains not default or pinned, rust-docs components, JetBrains old IDE dirs, Playwright/puppeteer old browser revisions, superseded releases of Claude Code, Codex, Cursor Agent, GitKraken CLI and Ardia (their own release folders only), editor extension folders VS Code/Cursor marked obsolete |
 //! | `leftovers` | data of uninstalled apps by bundle id across ~/Library, launch agents/daemons whose program is gone, empty Keystone plists, broken JDK registrations |
 //! | `temp` (in system.rs) | items in /tmp and $TMPDIR owned by you, untouched for a day (agent sessions, builds, test runs) |

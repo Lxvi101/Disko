@@ -4,9 +4,11 @@
 
 mod backend;
 mod cli;
+mod history;
 mod hub;
 mod large;
 mod menubar;
+mod timeline;
 
 use disko_core::{CleanFailure, CleanResult, Finding, Trashed, TreeNode};
 use disko_memory::{Memory, MemoryOp};
@@ -209,6 +211,32 @@ async fn mcp_install(client: String) -> Result<Vec<McpClient>, String> {
         Ok(mcp_clients())
     })
     .await?
+}
+
+// ---------- what changed, worktrees ----------
+
+#[tauri::command]
+async fn changes(hub: State<'_, HubState>) -> Result<history::Changes, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.changes()).await
+}
+
+#[tauri::command]
+async fn timeline(hub: State<'_, HubState>) -> Result<timeline::Timeline, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.timeline()).await
+}
+
+#[tauri::command]
+async fn added(hub: State<'_, HubState>, from: i64, to: i64) -> Result<Vec<timeline::Row>, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.added(from, to)).await
+}
+
+#[tauri::command]
+async fn worktrees(hub: State<'_, HubState>) -> Result<Vec<disko_clutter::worktrees::Worktree>, String> {
+    let hub = hub.inner().clone();
+    bg(move || hub.worktrees()).await
 }
 
 // ---------- large files, cloud, games, command line ----------
@@ -441,6 +469,10 @@ pub fn run() {
             icon,
             mcp_status,
             mcp_install,
+            changes,
+            timeline,
+            added,
+            worktrees,
             large_files,
             cloud_places,
             offload,

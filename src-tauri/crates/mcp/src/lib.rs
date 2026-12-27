@@ -80,6 +80,11 @@ pub trait Backend: Send + Sync {
     fn apps(&self) -> Result<Value, String>;
     /// Coding-agent tools with projects and sessions (`AgentTool[]` as JSON).
     fn sessions(&self) -> Result<Value, String>;
+    /// Free space over time and what grew (`{ free: [[unix s, bytes]], periods: [{ days, since,
+    /// estimated, grew, rows: [{ path, title, grew, bytes, removable, findings }] }] }`).
+    fn changes(&self) -> Result<Value, String>;
+    /// Every Git worktree on the disk with its state.
+    fn worktrees(&self) -> Result<Value, String>;
     /// Start a fresh scan (returns immediately).
     fn rescan(&self) -> Result<(), String>;
     /// Memory changed (keep list, rules, routines): re-evaluate findings, notify the UI.
@@ -90,6 +95,8 @@ pub const INSTRUCTIONS: &str = "\
 Disko indexes this Mac's whole disk and knows what's clutter. Use it instead of du/find: answers are instant and sizes are allocated bytes.
 
 Start with `overview` (disk, scan state, clutter by category, routines). Then:
+- The disk filled up, what happened: `changes` (what grew in the last 1, 3 and 7 days, and what of it can go).
+- Git worktrees agents left behind: `worktrees`; finished ones have a finding id for `clean`, which runs `git worktree remove`.
 - Where did space go: `largest` (optionally `under` a folder), `tree` to drill in, `search` by name.
 - What can go: `clutter` (filter by category/safety/query; sorted by size). `explain` any path: which rule, owner, regrows, keep status.
 - Remove: `clean` with finding ids (or paths). Everything goes to the macOS Trash (Undo: Finder › Put Back, or Disko's Undo); tool-managed findings run the tool's own cleanup command instead. Nothing is ever deleted permanently through this server: emptying the Trash or deleting for good is the user's action in Disko. Use `dry_run: true` to preview. Ask the user before removing review items or anything personal.

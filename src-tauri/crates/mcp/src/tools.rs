@@ -30,6 +30,15 @@ pub fn definitions() -> Value {
     let cats = json!({ "type": "array", "items": { "type": "string" }, "description": format!("Categories: {}", CATS) });
     json!([
         tool("overview", "Disk at a glance: total/used/free, space a file walk can't see (snapshots, system), scan state, clutter totals by category, top findings, routines that are due. Call this first.", json!({}), &[], true, false),
+        tool("changes", "What made the disk fill up: folders that grew in the last 1, 3 and 7 days, largest first, how much of each Disko can remove now, and free space over time.", json!({
+            "days": { "type": "integer", "description": "Only this period: 1, 3 or 7" },
+            "limit": { "type": "integer", "description": "Rows per period, default 15" },
+        }), &[], true, false),
+        tool("worktrees", "Every Git worktree on this Mac, largest first, with its state: finished (merged, nothing unsaved: has a finding id for `clean`), active, unsaved, unpushed, unmerged or kept.", json!({
+            "state": { "type": "string", "enum": ["finished", "active", "unsaved", "unpushed", "unmerged", "kept"] },
+            "repo": { "type": "string", "description": "Substring of the repository's name or path" },
+            "limit": { "type": "integer", "description": "Default 60, max 500" },
+        }), &[], true, false),
         tool("largest", "Largest folders or files, flat and sorted. Fastest way to answer 'what's using space'.", json!({
             "under": { "type": "string", "description": "Absolute folder (or ~/…); default: whole disk" },
             "limit": { "type": "integer", "description": "Default 25, max 200" },
@@ -295,6 +304,8 @@ pub fn call(srv: &Server, name: &str, a: &Value) -> Result<Value, String> {
     let t = now();
     match name {
         "overview" => overview(srv, t),
+        "changes" => changes(srv, a, t),
+        "worktrees" => worktrees(srv, a, t),
         "largest" => {
             let under = s(a, "under").map(abs_path).transpose()?;
             let limit = n(a, "limit", 25, 200) as usize;
@@ -366,6 +377,84 @@ pub fn call(srv: &Server, name: &str, a: &Value) -> Result<Value, String> {
         "run_routine" => run_routine(srv, a, t),
         _ => Err(format!("Unknown tool `{}`.", name)),
     }
+}
+
+fn changes(srv: &Server, a: &Value, t: i64) -> Result<Value, String> {
+    let c = srv.backend().changes()?;
+    let only = a.get("days").and_then(Value::as_i64);
+    let limit = n(a, "limit", 15, 100) as usize;
+    let num = |v: &Value, k: &str| v[k].as_u64().unwrap_or(0);
+    let periods: Vec<Value> = c["periods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| only.is_none_or(|d| p["days"].as_i64() == Some(d)))
+        .map(|p| {
+            let rows: Vec<Value> = p["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(limit)
+                .map(|r| json!({ "what": r["title"], "path": r["path"], "grew": fmt_bytes(num(r, "grew")), "size": fmt_bytes(num(r, "bytes")), "removable": fmt_bytes(num(r, "removable")), "findings": r["findings"] }))
+                .collect();
+            let mut o = json!({ "last_days": p["days"], "compared_with": format!("{}h ago", (t - p["since"].as_i64().unwrap_or(t)).max(0) / 3600), "grew": fmt_bytes(num(p, "grew")), "rows": rows });
+            if p["estimated"] == true {
+                o["note"] = json!("Estimated from file creation dates; files that grew in place aren't counted.");
+            }
+            o
+        })
+        .collect();
+    // One free-space value a day is enough to see the trend.
+    let mut free: Vec<Value> = Vec::new();
+    let mut day = i64::MIN;
+    for f in c["free"].as_array().into_iter().flatten().rev() {
+        let at = f[0].as_i64().unwrap_or(0);
+        if at.div_euclid(86_400) != day {
+            day = at.div_euclid(86_400);
+            free.push(json!({ "hours_ago": (t - at).max(0) / 3600, "free": fmt_bytes(f[1].as_u64().unwrap_or(0)) }));
+        }
+    }
+    let mut m = obj(json!({ "periods": periods, "free": free, "next": "clean(ids) with a row's findings; tree(path) to look inside." }));
+    if m["periods"].as_array().is_some_and(|p| p.is_empty()) {
+        m.insert("note".into(), json!("Nothing to compare with yet: Disko starts taking notes when the app runs."));
+    }
+    Ok(with_scan(m, srv))
+}
+
+fn worktrees(srv: &Server, a: &Value, t: i64) -> Result<Value, String> {
+    let all = srv.backend().worktrees()?;
+    let state = s(a, "state");
+    let repo = s(a, "repo").map(str::to_lowercase);
+    let limit = n(a, "limit", 60, 500) as usize;
+    let hits: Vec<&Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| state.is_none_or(|x| w["state"] == x))
+        .filter(|w| repo.as_deref().is_none_or(|r| w["repo"].as_str().unwrap_or("").to_lowercase().contains(r)))
+        .collect();
+    let bytes = |w: &Value| w["bytes"].as_u64().unwrap_or(0);
+    let finished: Vec<&&Value> = hits.iter().filter(|w| w["state"] == "finished").collect();
+    let rows: Vec<Value> = hits
+        .iter()
+        .take(limit)
+        .map(|w| {
+            let mut o = json!({ "path": w["path"], "branch": w["name"], "repo": w["repo_name"], "size": fmt_bytes(bytes(w)), "state": w["state"], "note": w["note"] });
+            if let Some(id) = w["finding"].as_str() {
+                o["id"] = json!(id);
+            }
+            if let Some(u) = w["last_used"].as_i64() {
+                o["idle_days"] = json!((t - u).max(0) / 86_400);
+            }
+            o
+        })
+        .collect();
+    let m = obj(json!({
+        "count": hits.len(), "size": fmt_bytes(hits.iter().map(|w| bytes(w)).sum()),
+        "finished": { "count": finished.len(), "size": fmt_bytes(finished.iter().map(|w| bytes(w)).sum()) },
+        "worktrees": rows, "next": "clean(ids) removes finished ones with `git worktree remove`; branches and commits stay.",
+    }));
+    Ok(with_scan(m, srv))
 }
 
 fn overview(srv: &Server, t: i64) -> Result<Value, String> {

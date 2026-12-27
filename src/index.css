@@ -34,6 +34,8 @@
   --ok: #5fbf94;
   --warn: #d9a46c;
   --used: #4a4f5c;
+  /* The timeline's kinds, checked for colour blindness in this order. */
+  --stream-0: #338ced; --stream-1: #e76624; --stream-2: #00a888; --stream-3: #d28e05; --stream-4: #e24d8b; --stream-5: #0aac23; --stream-6: #9887ef; --stream-7: #6b7080;
   --track: rgba(255, 255, 255, 0.08);
   --folder-l: 52%;
   --shadow: 0 0 0 1px rgba(255, 255, 255, 0.1) inset, 0 18px 40px -12px rgba(0, 0, 0, 0.6);
@@ -68,6 +70,7 @@
   --ok: #2f9a6c;
   --warn: #b7793a;
   --used: #b9bdc8;
+  --stream-0: #257de0; --stream-1: #f47230; --stream-2: #00b894; --stream-3: #f2a600; --stream-4: #ee7fac; --stream-5: #008a17; --stream-6: #6a4ce2; --stream-7: #a3a8b4;
   --track: rgba(0, 0, 0, 0.08);
   --shadow: 0 0 0 1px rgba(0, 0, 0, 0.1), 0 14px 32px -10px rgba(30, 40, 80, 0.25);
   --card-shadow: none;

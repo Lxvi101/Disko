@@ -2,10 +2,10 @@ import { create } from 'zustand';
 import { api, on } from './lib/api';
 import { bytes as fmt } from './lib/format';
 import type {
-  AgentProject, AgentSession, AgentTool, AppInfo, BootInfo, Category, CleanResult, CloudPlace, Finding, Game, LargeFile, McpClient, Memory, Safety, ScanProgress, Trashed, TreeNode, VolumeInfo,
+  AgentProject, AgentSession, AgentTool, AppInfo, BootInfo, Category, Changes, CleanResult, CloudPlace, Finding, Game, LargeFile, McpClient, Memory, Safety, ScanProgress, Timeline, Trashed, TreeNode, VolumeInfo, Worktree,
 } from './lib/types';
 
-export type Section = 'space' | 'clutter' | 'large' | 'apps' | 'cloud' | 'agents' | 'memory' | 'settings';
+export type Section = 'overview' | 'timeline' | 'worktrees' | 'space' | 'clutter' | 'large' | 'apps' | 'cloud' | 'agents' | 'memory' | 'settings';
 export type SpaceView = 'sunburst' | 'bubbles' | 'blocks' | 'list';
 export type Theme = 'system' | 'dark' | 'light';
 
@@ -67,6 +67,10 @@ interface State {
   large: LargeFile[] | null;
   cloud: CloudPlace[] | null;
   games: Game[] | null;
+  /** What grew and free space over time (Overview); every Git worktree (Worktrees). */
+  changes: Changes | null;
+  timeline: Timeline | null;
+  worktrees: Worktree[] | null;
   /** Cloud paths being offloaded right now. */
   offloading: Set<string>;
   /** Paths removed in this session that the tree may still show: path → bytes. Applied to every tree. */
@@ -122,6 +126,9 @@ interface State {
   refreshLarge: () => Promise<void>;
   refreshCloud: () => Promise<void>;
   refreshGames: () => Promise<void>;
+  refreshChanges: () => Promise<void>;
+  refreshTimeline: () => Promise<void>;
+  refreshWorktrees: () => Promise<void>;
   /** Keep these only in the cloud (iCloud Drive, Google Drive …): frees the local copies. */
   offload: (paths: string[]) => Promise<void>;
 }
@@ -145,6 +152,7 @@ let toastId = 0;
 const pending = new Set<string>();
 let refreshTimer = 0;
 let bigTimer = 0;
+let flowTimer = 0;
 const touchesCloud = (paths: string[], home: string) =>
   paths.some((p) => p.startsWith(`${home}/Library/Mobile Documents`) || p.startsWith(`${home}/Library/CloudStorage`) || p.startsWith(`${home}/Pictures`));
 let staleApps = false;
@@ -168,6 +176,9 @@ export const useStore = create<State>((set, get) => ({
   large: null,
   cloud: null,
   games: null,
+  changes: null,
+  timeline: null,
+  worktrees: null,
   offloading: new Set(),
   gone: new Map(),
   treeVersion: 0,
@@ -177,7 +188,7 @@ export const useStore = create<State>((set, get) => ({
   spaceTree: null,
   spaceView: readView(),
   hover: null,
-  section: 'clutter',
+  section: 'overview',
   selection: new Map(),
   toasts: [],
   theme: readTheme(),
@@ -212,6 +223,8 @@ export const useStore = create<State>((set, get) => ({
       })),
       on('tree:changed', ({ paths }) => {
         set((s) => ({ treeVersion: s.treeVersion + 1, changedPaths: paths }));
+        // New files widen the stream while you look at it, a few seconds apart.
+        if (get().section === 'timeline' && !flowTimer) flowTimer = window.setTimeout(() => { flowTimer = 0; if (get().section === 'timeline') get().refreshTimeline(); }, 10_000);
         // Large files come from the tree: any change can matter. Cloud only when its folders change.
         if (get().large) staleLarge = true;
         if (get().cloud && touchesCloud(paths, get().boot?.home ?? '')) staleCloud = true;
@@ -239,11 +252,14 @@ export const useStore = create<State>((set, get) => ({
       }),
       on('volume', (v) => set({ volume: v })),
       on('memory', (m) => set({ memory: m })),
+      on('changes', () => { get().refreshChanges(); get().refreshTimeline(); if (get().worktrees) get().refreshWorktrees(); }),
     ]);
     const boot = await api.boot();
     set({ boot, volume: boot.volume });
     get().refreshClutter();
     get().refreshMemory();
+    get().refreshChanges();
+    get().refreshTimeline();
     // Measure apps and agent sessions in the background so their pages open instantly.
     window.setTimeout(() => { if (!get().apps) get().refreshApps(); }, 4000);
     window.setTimeout(() => { if (!get().sessions) get().refreshSessions(); }, 9000);
@@ -256,6 +272,9 @@ export const useStore = create<State>((set, get) => ({
     if (section === 'apps' && !get().games) get().refreshGames();
     if (section === 'large' && (!get().large || staleLarge)) { staleLarge = false; get().refreshLarge(); }
     if (section === 'cloud' && (!get().cloud || staleCloud)) { staleCloud = false; get().refreshCloud(); }
+    if (section === 'overview') get().refreshChanges();
+    if (section === 'overview' || section === 'timeline') get().refreshTimeline();
+    if (section === 'worktrees') get().refreshWorktrees();
     if (section === 'memory') {
       get().refreshMemory();
       api.mcpStatus().then((mcp) => set({ mcp })).catch(() => {});
@@ -344,6 +363,8 @@ export const useStore = create<State>((set, get) => ({
       if (appPaths.length) get().refreshApps();
     }
     set((st) => ({ busyRemoving: false, treeVersion: st.treeVersion + 1, changedPaths: null }));
+    if (get().section === 'overview') get().refreshChanges();
+    get().refreshTimeline();
     const trashedBytes = r.trashed.reduce((a, t) => a + t.bytes, 0);
     if (r.trashed.length) {
       get().toast({ kind: 'trash', title: `${fmt(trashedBytes)} moved to Trash`, sub: r.freed ? `${fmt(r.freed)} freed. The rest uses space until you empty it.` : 'Uses space until you empty it', undo: r.trashed, emptyTrash: true });
@@ -417,6 +438,10 @@ export const useStore = create<State>((set, get) => ({
   refreshLarge: async () => { try { set({ large: await api.largeFiles(50_000_000, 600) }); } catch { /* keep last */ } },
   refreshCloud: async () => { try { set({ cloud: await api.cloudPlaces() }); } catch { /* keep last */ } },
   refreshGames: async () => { try { set({ games: await api.games() }); } catch { /* keep last */ } },
+
+  refreshChanges: async () => { try { set({ changes: await api.changes() }); } catch { /* keep last */ } },
+  refreshTimeline: async () => { try { set({ timeline: await api.timeline() }); } catch { /* keep last */ } },
+  refreshWorktrees: async () => { try { set({ worktrees: await api.worktrees() }); } catch { /* keep last */ } },
 
   offload: async (paths) => {
     const todo = paths.filter((p) => !get().offloading.has(p));

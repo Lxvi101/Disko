@@ -63,6 +63,17 @@ pub const VIEW_MIN_SHARE: u64 = 1000;
 /// … and never show more than this many children per folder.
 pub const VIEW_MAX_CHILDREN: usize = 40;
 
+/// New files are remembered by the hour they arrived in …
+pub const HOUR: i64 = 3600;
+/// … for this many days.
+pub const BORN_DAYS: i64 = 30;
+
+/// The hour (since the epoch) a file created at `birth` arrived in; None when unknown or too old.
+#[inline]
+pub fn born_hour(birth: i64, now: i64) -> Option<u32> {
+    (birth > 0 && now - birth < BORN_DAYS * 24 * HOUR).then(|| (birth.min(now) / HOUR) as u32)
+}
+
 #[derive(Default)]
 pub struct Tree {
     /// Absolute path of the root ("/" for the whole disk).
@@ -86,6 +97,8 @@ pub struct Tree {
     pub own_newest: Vec<u32>,
     /// Matcher tag per matched node.
     pub tags: HashMap<u32, u32>,
+    /// Bytes that arrived lately, by hour: a folder's own small files, or a kept file itself.
+    pub born: HashMap<u32, Vec<(u32, u64)>>,
     /// Hard-linked files (nlink > 1) → the folder whose listing counted them.
     pub links: HashMap<(u64, u64), u32>,
     /// Walk bookkeeping: listings + subfolders still outstanding per folder (0 = complete).
@@ -151,6 +164,8 @@ impl Tree {
             + (self.files.capacity() + self.newest.capacity() + self.own_files.capacity() + self.own_newest.capacity() + self.pending.capacity()) * 4
             + self.tags.capacity() * 12
             + self.links.capacity() * 24
+            + self.born.capacity() * 32
+            + self.born.values().map(|v| v.capacity() * 16).sum::<usize>()
     }
 
     /// Append a node without linking it to a parent.
@@ -321,6 +336,7 @@ impl Tree {
             self.flags[x as usize] |= F_DEAD;
             self.dead += 1;
             self.tags.remove(&x);
+            self.born.remove(&x);
             if (x as usize) < self.pending.len() {
                 self.pending[x as usize] = 0;
             }
@@ -335,6 +351,28 @@ impl Tree {
             self.renew_up(p);
         }
         gone
+    }
+
+    pub fn set_born(&mut self, i: u32, hours: Vec<(u32, u64)>) {
+        if hours.is_empty() {
+            self.born.remove(&i);
+        } else {
+            self.born.insert(i, hours);
+        }
+    }
+
+    /// What arrived in `hours`, summed up for every folder it is in (and for kept files).
+    pub fn arrived(&self, hours: std::ops::Range<u32>) -> HashMap<u32, u64> {
+        let mut sums: HashMap<u32, u64> = HashMap::new();
+        for (i, list) in &self.born {
+            let b: u64 = list.iter().filter(|(h, _)| hours.contains(h)).map(|x| x.1).sum();
+            let mut at = *i;
+            while b > 0 && at != NONE {
+                *sums.entry(at).or_default() += b;
+                at = self.parent[at as usize];
+            }
+        }
+        sums
     }
 
     pub fn set_pending(&mut self, i: u32, v: u32) {
@@ -527,6 +565,11 @@ impl Tree {
         for (k, v) in &self.tags {
             if map[*k as usize] != NONE {
                 t.tags.insert(map[*k as usize], *v);
+            }
+        }
+        for (k, v) in std::mem::take(&mut self.born) {
+            if map[k as usize] != NONE {
+                t.born.insert(map[k as usize], v);
             }
         }
         for (k, v) in &self.links {

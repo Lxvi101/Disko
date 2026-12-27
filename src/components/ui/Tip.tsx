@@ -10,7 +10,7 @@ let closeOpen: (() => void) | null = null;
  * A soft hover bubble. Use sparingly: fine print that's really needed, never the main label.
  * Works over disabled buttons too (their pointer events go to this wrapper, see `.tip-host`).
  */
-export const Tip: React.FC<{ content: React.ReactNode; children: React.ReactNode; className?: string; side?: 'top' | 'bottom' }> = ({ content, children, className, side = 'top' }) => {
+export const Tip: React.FC<{ content: React.ReactNode; children: React.ReactNode; className?: string; style?: React.CSSProperties; side?: 'top' | 'bottom' }> = ({ content, children, className, style, side = 'top' }) => {
   const ref = useRef<HTMLSpanElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number; below: boolean } | null>(null);
   const timer = useRef(0);
@@ -51,11 +51,12 @@ export const Tip: React.FC<{ content: React.ReactNode; children: React.ReactNode
   }, [pos]);
   useEffect(() => () => { clearTimeout(timer.current); if (closeOpen === hide) closeOpen = null; }, []);
 
-  if (!content) return <span className={className}>{children}</span>;
+  if (!content) return <span className={className} style={style}>{children}</span>;
   return (
     <span
       ref={ref}
       className={`tip-host ${className ?? ''}`}
+      style={style}
       onPointerEnter={show}
       onPointerLeave={hide}
       onPointerDown={hide}

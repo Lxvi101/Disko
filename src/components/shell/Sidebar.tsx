@@ -15,11 +15,13 @@ export const Sidebar: React.FC = () => {
   const agentBytes = useStore((s) => s.sessions?.reduce((a, t) => a + t.bytes, 0));
   const largeBytes = useStore((s) => s.large?.reduce((a, f) => a + f.bytes, 0));
   const cloudBytes = useStore((s) => s.cloud?.reduce((a, p) => a + p.local_bytes, 0));
+  const trees = useStore((s) => s.worktrees?.length ?? (Object.values(s.findings).filter((f) => f.rule === 'agents.worktree').length || undefined));
   const counts: Record<string, string | undefined> = {
     clutter: clutter > 0 ? bytes(clutter) : undefined,
     apps: apps ? count(apps) : undefined,
     agents: agentBytes ? bytes(agentBytes) : undefined,
     large: largeBytes ? bytes(largeBytes) : undefined,
+    worktrees: trees ? count(trees) : undefined,
     cloud: cloudBytes ? bytes(cloudBytes) : undefined,
   };
   const row = (it: NavItem) => (
@@ -68,10 +70,12 @@ const Disk: React.FC = () => {
         }
         className="block"
       >
-        <button className="w-full flex h-[4px] rounded-[2px] overflow-hidden gap-px mt-1" onClick={() => go('clutter')} aria-label="Disk usage">
-          <span style={{ flex: volume.used - c, background: 'var(--used)' }} />
-          <span style={{ flex: c, background: 'var(--accent)' }} />
-          <span style={{ flex: volume.free, background: 'var(--track)' }} />
+        <button className="block w-full mt-1" onClick={() => go('clutter')} aria-label="Disk usage">
+          <div className="flex h-[4px] rounded-[2px] overflow-hidden gap-px">
+            <span style={{ flex: volume.used - c, background: 'var(--used)' }} />
+            <span style={{ flex: c, background: 'var(--accent)' }} />
+            <span style={{ flex: volume.free, background: 'var(--track)' }} />
+          </div>
         </button>
       </Tip>
       <div className="flex items-center gap-1.5 mt-[6px] text-[11px] dim num">

@@ -18,7 +18,7 @@ Deterministic, evidence-backed rules over guesses.
 | `src-tauri/crates/memory` | Keep list, learned rules, routines, community rule pack |
 | `src-tauri/crates/mcp` | MCP server for agents (`Disko --mcp`) |
 | `src-tauri/crates/macos` | App/file icons, Finder, Quick Look, Full Disk Access |
-| `src-tauri/src` | Tauri app: commands and events wiring the crates; `large.rs` (Large Files), `menubar.rs` (menu bar + popover, `disko` link), `cli.rs` (`disko <command>`) |
+| `src-tauri/src` | Tauri app: commands and events wiring the crates; `large.rs` (Large Files), `history.rs` (what grew, free space over time), `timeline.rs` (what arrived when), `menubar.rs` (menu bar + popover, `disko` link), `cli.rs` (`disko <command>`) |
 | `src` | React UI (`src/README.md`) |
 | `rules/` | Community rule pack |
 | `docs/contract.md` | Commands, events and data shapes between UI and app |

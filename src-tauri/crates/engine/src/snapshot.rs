@@ -4,7 +4,7 @@
 //! Layout (all inside one zstd frame after the 8-byte magic):
 //! header (version, root, created, event id, device UUID, min_file, complete, node count),
 //! then chunks of up to 64Ki nodes, each as columns (parent delta, flags, error, category,
-//! name lengths, names, own bytes, own files, own newest), then matcher tags and hard links.
+//! name lengths, names, own bytes, own files, own newest), then matcher tags, hard links and what arrived lately.
 //! Subtree totals are not stored; they are recomputed on load.
 
 use crate::tree::*;
@@ -12,7 +12,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"DISKOSN\x01";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const CHUNK: usize = 1 << 16;
 
 fn put_var(out: &mut Vec<u8>, mut v: u64) {
@@ -171,6 +171,16 @@ fn write_body(t: &Tree, w: &mut impl Write) -> io::Result<()> {
         put_var(&mut tail, *ino);
         put_var(&mut tail, owner as u64);
     }
+    let born: Vec<(u32, &Vec<(u32, u64)>)> = t.born.iter().filter(|(k, _)| map[**k as usize] != NONE).map(|(k, v)| (map[*k as usize], v)).collect();
+    put_var(&mut tail, born.len() as u64);
+    for (k, hours) in born {
+        put_var(&mut tail, k as u64);
+        put_var(&mut tail, hours.len() as u64);
+        for (h, b) in hours {
+            put_var(&mut tail, *h as u64);
+            put_var(&mut tail, *b);
+        }
+    }
     tail.extend_from_slice(MAGIC);
     write_block(w, &tail)
 }
@@ -257,6 +267,15 @@ pub fn load(path: &Path) -> io::Result<Tree> {
         let o = get_var(&tail, &mut at)? as u32;
         if (o as usize) < t.len() {
             t.links.insert((dev, ino), o);
+        }
+    }
+    let nb = get_var(&tail, &mut at)?;
+    for _ in 0..nb {
+        let k = get_var(&tail, &mut at)? as u32;
+        let n = get_var(&tail, &mut at)?;
+        let hours: Vec<(u32, u64)> = (0..n).map(|_| Ok((get_var(&tail, &mut at)? as u32, get_var(&tail, &mut at)?))).collect::<io::Result<_>>()?;
+        if (k as usize) < t.len() {
+            t.born.insert(k, hours);
         }
     }
     if tail.get(at..at + 8) != Some(&MAGIC[..]) {

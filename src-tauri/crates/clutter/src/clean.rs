@@ -74,6 +74,14 @@ impl Clutter {
                 }
             }
         }
+        if f.rule == crate::worktrees::RULE {
+            return crate::worktrees::blocked(self, f);
+        }
+        // Xcode's build service stays up as long as Xcode is open. What counts is whether this very
+        // build is being written to.
+        if crate::probes::xcode::BUILD_RULES.contains(&f.rule.as_str()) {
+            return crate::probes::xcode::building(procs, &f.paths);
+        }
         for (prefix, tools) in RULE_TOOLS {
             if f.rule.starts_with(prefix) {
                 if let Some(x) = procs.named(tools) {

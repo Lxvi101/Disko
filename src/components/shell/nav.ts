@@ -1,5 +1,8 @@
 import type React from 'react';
-import { Bot, Brain, ChartPie, Cloud, FileStack, LayoutGrid, Settings2, Sparkles, type LucideIcon } from 'lucide-react';
+import { Bot, Brain, ChartPie, Cloud, FileStack, Gauge, GitBranch, LayoutGrid, Settings2, Waves, Sparkles, type LucideIcon } from 'lucide-react';
+import { Overview } from '../../sections/Overview';
+import { Timeline } from '../../sections/Timeline';
+import { Worktrees } from '../../sections/Worktrees';
 import { Space } from '../../sections/space/Space';
 import { Clutter } from '../../sections/Clutter';
 import { Apps } from '../../sections/Apps';
@@ -22,11 +25,14 @@ export interface NavItem {
 
 /** Sidebar order = ⌘1…⌘9 order. Items whose section isn't built yet are left out. */
 export const NAV: NavItem[] = ([
+  { id: 'overview', label: 'Overview', icon: Gauge, component: Overview },
+  { id: 'timeline', label: 'Timeline', icon: Waves, component: Timeline },
   { id: 'clutter', label: 'Clutter', icon: Sparkles, component: Clutter },
   { id: 'large', label: 'Large Files', icon: FileStack, component: opt('LargeFiles.tsx', 'LargeFiles') },
   { id: 'space', label: 'Disk Map', icon: ChartPie, component: Space },
   { id: 'apps', label: 'Apps', icon: LayoutGrid, component: Apps },
   { id: 'cloud', label: 'Cloud', icon: Cloud, component: opt('Cloud.tsx', 'Cloud') },
+  { id: 'worktrees', label: 'Worktrees', icon: GitBranch, component: Worktrees },
   { id: 'agents', label: 'Agent Sessions', icon: Bot, component: Agents },
   { id: 'memory', label: 'Memory', icon: Brain, component: Memory },
 ] as NavItem[]).filter((n) => n.component);

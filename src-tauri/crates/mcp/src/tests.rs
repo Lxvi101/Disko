@@ -80,6 +80,17 @@ impl Backend for Fake {
     fn clutter(&self) -> Result<Vec<Finding>, String> {
         Ok(self.findings.lock().unwrap().clone())
     }
+    fn changes(&self) -> Result<Value, String> {
+        let now = disko_memory::now();
+        Ok(json!({ "free": [[now - 90_000, 80_000_000_000u64], [now, 5_000_000_000u64]], "periods": [
+            { "days": 1, "since": now - 86_400, "estimated": true, "grew": 9_000_000_000u64, "rows": [
+                { "path": "/private/tmp", "title": "Temporary files", "grew": 9_000_000_000u64, "bytes": 21_000_000_000u64, "removable": 4_000_000_000u64, "findings": ["a:1"] }] }] }))
+    }
+    fn worktrees(&self) -> Result<Value, String> {
+        Ok(json!([
+            { "path": "/u/wt/a", "name": "feature/a", "repo": "/u/App", "repo_name": "App", "bytes": 600_000_000, "state": "finished", "note": "In main, nothing unsaved", "finding": "agents.worktree:1" },
+            { "path": "/u/wt/b", "name": "feature/b", "repo": "/u/App", "repo_name": "App", "bytes": 300_000_000, "state": "unsaved", "note": "2 unsaved changes" }]))
+    }
     fn explain(&self, path: &str) -> Result<Value, String> {
         Ok(json!({ "bytes": 1234, "category": "build", "rule": "build.fake", "regrows": true, "path_seen": path }))
     }
@@ -222,13 +233,18 @@ fn protocol_basics() {
 
     let tools = e.rpc("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for want in ["overview", "largest", "tree", "search", "clutter", "explain", "clean", "apps", "sessions", "rescan", "memory", "keep", "unkeep", "add_rule", "remove_rule", "set_routine", "remove_routine", "run_routine"] {
+    for want in ["changes", "worktrees", "overview", "largest", "tree", "search", "clutter", "explain", "clean", "apps", "sessions", "rescan", "memory", "keep", "unkeep", "add_rule", "remove_rule", "set_routine", "remove_routine", "run_routine"] {
         assert!(names.contains(&want), "missing {}", want);
     }
     for t in tools["result"]["tools"].as_array().unwrap() {
         assert_eq!(t["inputSchema"]["type"], "object");
         assert!(t["description"].as_str().unwrap().len() > 20);
     }
+    let (c, _) = e.call("changes", json!({}));
+    assert_eq!(c["periods"][0]["rows"][0]["grew"], "9.0 GB");
+    assert_eq!(c["free"].as_array().unwrap().len(), 2);
+    let (w, _) = e.call("worktrees", json!({ "state": "finished" }));
+    assert_eq!((w["count"].as_u64(), w["worktrees"][0]["id"].as_str()), (Some(1), Some("agents.worktree:1")));
     let (msg, err) = e.call("no_such_tool", json!({}));
     assert!(err && msg.as_str().unwrap().contains("Unknown tool"));
 

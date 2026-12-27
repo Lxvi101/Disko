@@ -17,7 +17,7 @@ const GLYPHS: Record<string, [LucideIcon, string]> = {
   apple: [Apple, '#a3a8b4'], disc: [Disc3, '#6fa588'], sparkles: [Sparkles, '#9aa66a'], watch: [Watch, '#8394c8'],
   film: [Film, '#a57fb2'], archive: [Archive, '#b99a62'], bun: [Croissant, '#c9b48e'], folder: [Folder, '#7f9bd2'],
   disk: [HardDrive, '#9298a6'], terminal: [Terminal, '#6fa588'], tablet: [Tablet, '#6e8dcf'], tv: [Tv, '#8394c8'],
-  vision: [Glasses, '#9187c8'],
+  vision: [Glasses, '#9187c8'], branch: [GitBranch, '#9187c8'], system: [Cog, '#9298a6'],
 };
 
 export function glyphOf(key: string): [LucideIcon, string] {

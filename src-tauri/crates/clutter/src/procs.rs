@@ -5,6 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Name given to an `xcodebuild` that only runs tests; its `exe` is the whole command line.
+pub const TEST_RUNNER: &str = "test runner";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proc {
     pub pid: u32,
@@ -51,6 +54,18 @@ impl Procs {
                 table.insert(pid, (ppid, comm.trim().to_string()));
             }
         }
+        // `xcodebuild test-without-building` drives a device for hours and writes no build output,
+        // but needs the build it was given: keep its whole command line, which names that folder.
+        if table.values().any(|(_, comm)| comm.ends_with("/xcodebuild") || comm == "xcodebuild") {
+            if let Ok(o) = Command::new("/bin/ps").args(["-axww", "-o", "pid=,args="]).output() {
+                for line in String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.contains("xcodebuild") && l.contains("test-without-building")) {
+                    let Some((pid, args)) = line.trim_start().split_once(char::is_whitespace) else { continue };
+                    if let Some(e) = pid.parse::<u32>().ok().and_then(|p| table.get_mut(&p)) {
+                        e.1 = args.trim().to_string();
+                    }
+                }
+            }
+        }
         let app_for = |mut pid: u32| -> Option<String> {
             for _ in 0..24 {
                 let (ppid, comm) = table.get(&pid)?;
@@ -82,7 +97,7 @@ impl Procs {
             .map(|(pid, (_, comm))| Proc {
                 pid: *pid,
                 exe: comm.clone(),
-                name: comm.rsplit('/').next().unwrap_or(comm).to_string(),
+                name: if comm.contains(" test-without-building") { TEST_RUNNER.into() } else { comm.rsplit('/').next().unwrap_or(comm).to_string() },
                 app: app_for(*pid),
                 cwd: cwds.get(pid).cloned(),
             })

@@ -44,6 +44,7 @@ pub mod procs;
 pub mod rules;
 pub mod util;
 pub mod walk;
+pub mod worktrees;
 
 pub use clean::CleanProgress;
 pub use rules::PatternRule;

@@ -139,6 +139,14 @@ impl Backend for HubBackend {
         Ok(json!(disko_apps::sessions()))
     }
 
+    fn changes(&self) -> Result<Value, String> {
+        Ok(json!(self.0.changes()))
+    }
+
+    fn worktrees(&self) -> Result<Value, String> {
+        Ok(json!(self.0.worktrees()))
+    }
+
     fn rescan(&self) -> Result<(), String> {
         self.0.rescan();
         Ok(())
